@@ -36,6 +36,10 @@
       
       </div>
 
+      <div class="refresh-info">
+        Actualización automática cada 5 segundos
+      </div>
+
     </div>
 
     @if (loading()) {
@@ -85,6 +89,10 @@
       </ion-card>
 
     }
+
+<div class="dashboard-grid">
+
+  <div class="dashboard-column">
 
     @if (status(); as currentStatus) {
 
@@ -226,9 +234,9 @@
             size="large"
             fill="outline"
             [disabled]="actionLoading()"
-            (click)="loadStatus()"
+            (click)="refreshDashboard()"
           >
-            Actualizar estado
+            Actualizar dashboard
           </ion-button>
 
         </div>
@@ -383,6 +391,10 @@
       }
 
     }
+
+  </div>
+
+  <div class="dashboard-column">
 
     @if (adaptation(); as adaptationState) {
 
@@ -608,71 +620,42 @@
               </h3>
             
             
-              <div class="status-row">
+              <div class="metrics-grid">
               
-                <span>
-                  Duración
-                </span>
+                <div class="metric-card">
+                  <span>Duración</span>
+                  <strong>
+                    {{ formatDuration(sessionData.duration_seconds ?? 0) }}
+                  </strong>
+                </div>
               
-                <strong>
-                  {{
-                    formatDuration(
-                      sessionData.duration_seconds ?? 0
-                    )
-                  }}
-                </strong>
+                <div class="metric-card">
+                  <span>Eventos</span>
+                  <strong>
+                    {{ sessionData.total_events ?? 0 }}
+                  </strong>
+                </div>
               
-              </div>
-            
-            
-              <div class="status-row">
+                <div class="metric-card">
+                  <span>Acciones</span>
+                  <strong>
+                    {{ sessionData.action_events ?? 0 }}
+                  </strong>
+                </div>
               
-                <span>
-                  Eventos totales
-                </span>
+                <div class="metric-card">
+                  <span>Cursor</span>
+                  <strong>
+                    {{ sessionData.cursor_events ?? 0 }}
+                  </strong>
+                </div>
               
-                <strong>
-                  {{ sessionData.total_events ?? 0 }}
-                </strong>
-              
-              </div>
-            
-            
-              <div class="status-row">
-              
-                <span>
-                  Acciones
-                </span>
-              
-                <strong>
-                  {{ sessionData.action_events ?? 0 }}
-                </strong>
-              
-              </div>
-            
-            
-              <div class="status-row">
-              
-                <span>
-                  Movimientos de cursor
-                </span>
-              
-                <strong>
-                  {{ sessionData.cursor_events ?? 0 }}
-                </strong>
-              
-              </div>
-            
-            
-              <div class="status-row">
-              
-                <span>
-                  Cambios de canal
-                </span>
-              
-                <strong>
-                  {{ sessionData.channel_switches ?? 0 }}
-                </strong>
+                <div class="metric-card">
+                  <span>Cambios canal</span>
+                  <strong>
+                    {{ sessionData.channel_switches ?? 0 }}
+                  </strong>
+                </div>
               
               </div>
             
@@ -686,33 +669,34 @@
               </h3>
             
             
-              <div class="status-row">
+              <div class="metrics-grid metrics-grid-small">
               
-                <span>
-                  Errores registrados
-                </span>
+                <div
+                  class="metric-card"
+                  [class.metric-warning]="(sessionData.error_events ?? 0) > 0"
+                >
+                  <span>Errores</span>
               
-                <strong>
-                  {{ sessionData.error_events ?? 0 }}
-                </strong>
+                  <strong>
+                    {{ sessionData.error_events ?? 0 }}
+                  </strong>
+                </div>
               
-              </div>
-            
-            
-              <div class="status-row">
+                <div
+                  class="metric-card"
+                  [class.metric-warning]="(sessionData.error_rate ?? 0) > 0"
+                >
+                  <span>Tasa de error</span>
               
-                <span>
-                  Tasa de error
-                </span>
-              
-                <strong>
-                  {{
-                    (
-                      (sessionData.error_rate ?? 0)
-                      * 100
-                    ).toFixed(2)
-                  }} %
-                </strong>
+                  <strong>
+                    {{
+                      (
+                        (sessionData.error_rate ?? 0)
+                        * 100
+                      ).toFixed(2)
+                    }} %
+                  </strong>
+                </div>
               
               </div>
             
@@ -728,57 +712,32 @@
                 </h3>
               
               
-                <div class="status-row">
+                <div class="channel-grid">
                 
-                  <span>Voz</span>
+                  <div class="channel-card">
+                    <span>Voz</span>
+                    <strong>{{ sources.voice }}</strong>
+                  </div>
                 
-                  <strong>
-                    {{ sources.voice }}
-                  </strong>
+                  <div class="channel-card">
+                    <span>Cabeza</span>
+                    <strong>{{ sources.head }}</strong>
+                  </div>
                 
-                </div>
-              
-              
-                <div class="status-row">
+                  <div class="channel-card">
+                    <span>Extremidad</span>
+                    <strong>{{ sources.limb }}</strong>
+                  </div>
                 
-                  <span>Cabeza</span>
+                  <div class="channel-card">
+                    <span>Gestos</span>
+                    <strong>{{ sources.gesture }}</strong>
+                  </div>
                 
-                  <strong>
-                    {{ sources.head }}
-                  </strong>
-                
-                </div>
-              
-              
-                <div class="status-row">
-                
-                  <span>Extremidad</span>
-                
-                  <strong>
-                    {{ sources.limb }}
-                  </strong>
-                
-                </div>
-              
-              
-                <div class="status-row">
-                
-                  <span>Gestos</span>
-                
-                  <strong>
-                    {{ sources.gesture }}
-                  </strong>
-                
-                </div>
-              
-              
-                <div class="status-row">
-                
-                  <span>Sistema</span>
-                
-                  <strong>
-                    {{ sources.system }}
-                  </strong>
+                  <div class="channel-card">
+                    <span>Sistema</span>
+                    <strong>{{ sources.system }}</strong>
+                  </div>
                 
                 </div>
               
@@ -792,8 +751,12 @@
       
       </ion-card>
     
-    }
+        }
 
   </div>
+
+</div>
+
+</div>
 
 </ion-content>

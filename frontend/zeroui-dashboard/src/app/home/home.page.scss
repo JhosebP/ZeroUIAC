@@ -1,35 +1,145 @@
+/* =========================================================
+   ZEROUI-AC - HOME / DASHBOARD
+   ========================================================= */
+
+
+/* =========================================================
+   CONTENEDOR PRINCIPAL
+   ========================================================= */
+
 .dashboard {
   width: 100%;
-  max-width: 760px;
+  max-width: 1200px;
   margin: 0 auto;
+
+  padding-bottom: 40px;
 }
 
+
+/* =========================================================
+   ENCABEZADO
+   ========================================================= */
+
 .dashboard-header {
-  text-align: center;
   margin: 35px 0;
+
+  padding: 10px 0 20px;
+
+  text-align: center;
 }
 
 .dashboard-header h1 {
   margin: 0 0 10px;
-  font-size: 2.4rem;
+
+  font-size: clamp(2rem, 4vw, 3rem);
   font-weight: 700;
+
+  letter-spacing: 0.02em;
 }
 
 .dashboard-header p {
   margin: 0;
-  font-size: 1.1rem;
+
+  font-size: 1rem;
+
   opacity: 0.7;
 }
+
+
+/* =========================================================
+   CONEXIÓN CON EL MOTOR
+   ========================================================= */
+
+.connection-status {
+  display: inline-flex;
+  align-items: center;
+
+  margin-top: 14px;
+
+  padding: 7px 12px;
+
+  border-radius: 999px;
+
+  background: var(--ion-color-step-100);
+
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.connection-online {
+  color: var(--ion-color-success);
+}
+
+.connection-offline {
+  color: var(--ion-color-danger);
+}
+
+.refresh-info {
+  margin-top: 8px;
+
+  font-size: 0.8rem;
+
+  opacity: 0.6;
+}
+
+
+/* =========================================================
+   GRID PRINCIPAL DEL DASHBOARD
+   ========================================================= */
+
+.dashboard-grid {
+  display: grid;
+
+  grid-template-columns:
+    minmax(0, 1fr)
+    minmax(0, 1fr);
+
+  gap: 24px;
+
+  align-items: start;
+}
+
+.dashboard-column {
+  min-width: 0;
+}
+
+.dashboard-column ion-card {
+  width: 100%;
+
+  margin-left: 0;
+  margin-right: 0;
+}
+
+
+/* =========================================================
+   TARJETAS
+   ========================================================= */
+
+ion-card {
+  border-radius: 14px;
+}
+
+ion-card-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+
+/* =========================================================
+   FILAS DE DATOS
+   ========================================================= */
 
 .status-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
 
+  min-height: 56px;
+
   padding: 20px 5px;
 
-  border-bottom: 1px solid
-    var(--ion-color-light-shade);
+  border-bottom:
+    1px solid var(--ion-color-light-shade);
 
   font-size: 1.1rem;
 }
@@ -37,6 +147,21 @@
 .status-row:last-child {
   border-bottom: none;
 }
+
+.status-row span {
+  opacity: 0.78;
+}
+
+.status-row strong {
+  font-weight: 700;
+
+  text-align: right;
+}
+
+
+/* =========================================================
+   ESTADOS
+   ========================================================= */
 
 .active {
   color: var(--ion-color-success);
@@ -46,22 +171,42 @@
   color: var(--ion-color-warning);
 }
 
+
+/* =========================================================
+   CONTROLES DE ZEROUI
+   ========================================================= */
+
 .control-section {
-  margin-top: 30px;
+  margin-top: 24px;
+  margin-bottom: 24px;
+
+  padding: 4px;
 }
 
 .control-section h2 {
   margin-bottom: 20px;
+
   font-size: 1.4rem;
 }
 
 .control-section ion-button {
-  min-height: 54px;
+  min-height: 58px;
+
   margin-bottom: 14px;
+
+  font-weight: 700;
+
+  letter-spacing: 0.03em;
 }
+
+
+/* =========================================================
+   CARGA
+   ========================================================= */
 
 .loading-container {
   margin-top: 60px;
+
   text-align: center;
 }
 
@@ -70,10 +215,20 @@
   height: 45px;
 }
 
+
+/* =========================================================
+   ERROR DE CONEXIÓN
+   ========================================================= */
+
 .error-card {
-  border-left: 5px solid
-    var(--ion-color-danger);
+  border-left:
+    5px solid var(--ion-color-danger);
 }
+
+
+/* =========================================================
+   ACCIONES
+   ========================================================= */
 
 .action-loading {
   display: flex;
@@ -81,11 +236,13 @@
   align-items: center;
 
   gap: 12px;
+
   margin-top: 25px;
 }
 
 .action-message {
   margin-top: 20px;
+
   padding: 16px;
 
   border-radius: 8px;
@@ -98,8 +255,13 @@
   font-weight: 600;
 }
 
+
+/* =========================================================
+   ADAPTACIÓN INTELIGENTE
+   ========================================================= */
+
 .adaptation-card {
-  margin-top: 28px;
+  margin-top: 0;
 }
 
 .adaptation-section {
@@ -118,6 +280,11 @@
 
   opacity: 0.75;
 }
+
+
+/* =========================================================
+   SESIÓN ACTUAL
+   ========================================================= */
 
 .session-card {
   margin-top: 28px;
@@ -147,6 +314,11 @@
 
   opacity: 0.75;
 }
+
+
+/* =========================================================
+   PANEL DE COMANDOS
+   ========================================================= */
 
 .commands-card {
   margin-top: 28px;
@@ -182,47 +354,221 @@
 }
 
 .command-item {
+  display: flex;
+  align-items: center;
+
+  min-height: 48px;
+
   padding: 13px 15px;
 
   border:
-    1px solid
-    var(--ion-color-step-200);
+    1px solid var(--ion-color-step-200);
 
   border-radius: 8px;
 
-  background:
-    var(--ion-color-step-100);
+  background: var(--ion-color-step-100);
 
   font-size: 0.95rem;
 }
 
 .system-command {
   border-left:
-    4px solid
-    var(--ion-color-warning);
+    4px solid var(--ion-color-warning);
 }
 
 .gesture-command {
   border-left:
-    4px solid
-    var(--ion-color-success);
+    4px solid var(--ion-color-success);
 }
 
 .gestures-grid {
   grid-template-columns: 1fr;
 }
 
-.connection-status {
-  margin-top: 12px;
 
-  font-size: 0.9rem;
-  font-weight: 600;
+/* =========================================================
+   ACCESIBILIDAD
+   ========================================================= */
+
+ion-button:focus-visible {
+  outline:
+    3px solid var(--ion-color-primary);
+
+  outline-offset: 3px;
 }
 
-.connection-online {
-  color: var(--ion-color-success);
+
+/* =========================================================
+   PANTALLAS GRANDES
+   ========================================================= */
+
+@media (min-width: 900px) {
+
+  .dashboard {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  .command-grid {
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
+  }
+
 }
 
-.connection-offline {
-  color: var(--ion-color-danger);
+
+/* =========================================================
+   TABLET Y VENTANAS PEQUEÑAS
+   ========================================================= */
+
+@media (max-width: 899px) {
+
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .adaptation-card {
+    margin-top: 28px;
+  }
+
+}
+
+
+/* =========================================================
+   MÓVILES / VENTANAS MUY ESTRECHAS
+   ========================================================= */
+
+@media (max-width: 600px) {
+
+  .dashboard {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .dashboard-header {
+    margin-top: 15px;
+  }
+
+  .status-row {
+    gap: 16px;
+  }
+
+  .status-row span,
+  .status-row strong {
+    font-size: 0.95rem;
+  }
+
+  .command-grid {
+    grid-template-columns: 1fr;
+  }
+
+}
+
+/* =========================================================
+   MÉTRICAS COMPACTAS DE SESIÓN
+   ========================================================= */
+
+.metrics-grid {
+  display: grid;
+
+  grid-template-columns:
+    repeat(3, minmax(0, 1fr));
+
+  gap: 12px;
+}
+
+.metrics-grid-small {
+  grid-template-columns:
+    repeat(2, minmax(0, 1fr));
+}
+
+.metric-card {
+  display: flex;
+  flex-direction: column;
+
+  gap: 8px;
+
+  min-height: 92px;
+
+  padding: 16px;
+
+  border:
+    1px solid var(--ion-color-step-200);
+
+  border-radius: 10px;
+
+  background:
+    var(--ion-color-step-100);
+}
+
+.metric-card span {
+  font-size: 0.85rem;
+
+  opacity: 0.7;
+}
+
+.metric-card strong {
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.metric-warning {
+  border-left:
+    4px solid var(--ion-color-warning);
+}
+
+
+/* =========================================================
+   CANALES DE INTERACCIÓN
+   ========================================================= */
+
+.channel-grid {
+  display: grid;
+
+  grid-template-columns:
+    repeat(2, minmax(0, 1fr));
+
+  gap: 10px;
+}
+
+.channel-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+
+  min-height: 50px;
+
+  padding: 12px 14px;
+
+  border:
+    1px solid var(--ion-color-step-200);
+
+  border-radius: 8px;
+
+  background:
+    var(--ion-color-step-100);
+}
+
+.channel-card span {
+  opacity: 0.75;
+}
+
+.channel-card strong {
+  font-weight: 700;
+}
+
+
+/* Responsive */
+
+@media (max-width: 600px) {
+
+  .metrics-grid {
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
+  }
+
+  .channel-grid {
+    grid-template-columns: 1fr;
+  }
+
 }
