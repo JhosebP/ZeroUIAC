@@ -1,5 +1,7 @@
 """Factory for the local ZeroUI-AC HTTP API."""
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,6 +9,8 @@ from presentation.api.routes import create_router
 
 from pathlib import Path
 
+
+logger = logging.getLogger(__name__)
 
 LOCAL_FRONTEND_ORIGINS = (
     "http://localhost:8100",
@@ -38,12 +42,17 @@ def create_app(facade):
         create_router(facade), 
         prefix="/api")
 
-    if FRONTEND_DIR.is_dir():
+    if FRONTEND_DIR.is_dir() and (FRONTEND_DIR / "index.html").is_file():
 
         app.frontend(
             "/",
             directory=FRONTEND_DIR,
             fallback="index.html"
+        )
+    else:
+        logger.warning(
+            "Frontend unavailable: expected index.html in %s. The REST API remains available.",
+            FRONTEND_DIR,
         )
     
     return app

@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from presentation.api import create_app
+from presentation.api import app as app_module
 
 
 class FakeFacade:
@@ -173,3 +174,47 @@ def test_swagger_docs_remain_available(client):
     response = client.get("/docs")
     assert response.status_code == 200
     assert "swagger" in response.text.lower()
+
+
+@pytest.mark.parametrize("frontend_state", ["absent", "empty", "index_directory"])
+def test_missing_frontend_entry_keeps_api_available(
+    frontend_state, tmp_path, monkeypatch, caplog, facade
+):
+    frontend = tmp_path / "www"
+    if frontend_state != "absent":
+        frontend.mkdir()
+    if frontend_state == "index_directory":
+        (frontend / "index.html").mkdir()
+    monkeypatch.setattr(app_module, "FRONTEND_DIR", frontend)
+
+    with TestClient(create_app(facade)) as client:
+        assert client.get("/").status_code == 404
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/status").json() == facade.status
+        assert client.get("/docs").status_code == 200
+        response = client.options("/api/status", headers={
+            "Origin": "http://localhost:8100",
+            "Access-Control-Request-Method": "GET",
+        })
+        assert response.headers["access-control-allow-origin"] == "http://localhost:8100"
+
+    assert any(
+        record.name == app_module.__name__
+        and record.levelname == "WARNING"
+        and "index.html" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_valid_frontend_serves_assets_and_fallback_with_api(tmp_path, monkeypatch, facade):
+    entry = "<html>ZeroUI test dashboard</html>"
+    (tmp_path / "index.html").write_text(entry, encoding="utf-8")
+    (tmp_path / "app.js").write_text("console.log('ZeroUI');", encoding="utf-8")
+    monkeypatch.setattr(app_module, "FRONTEND_DIR", tmp_path)
+
+    with TestClient(create_app(facade)) as client:
+        assert client.get("/").text == entry
+        assert client.get("/home", headers={"Accept": "text/html"}).text == entry
+        assert client.get("/app.js").text == "console.log('ZeroUI');"
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/openapi.json").status_code == 200
