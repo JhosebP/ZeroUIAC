@@ -1,226 +1,122 @@
-import json
+from datetime import datetime
+from pathlib import Path, PureWindowsPath
 import re
-import threading
 
-from pathlib import Path
+from domain.events.event_types import EventSource
+from infrastructure.persistence.json_repository import InvalidDocument, JsonRepository
+from infrastructure.persistence.schema import nonnegative_int, number, object_data, version
+from infrastructure.persistence.storage_paths import StoragePaths
+
+
+SCHEMA_VERSION = 1
+SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
+COUNT_METRICS = {
+    "total_events", "action_events", "cursor_events", "error_events",
+    "voice_error_events", "channel_switches", "user_channel_switches",
+    "action_interval_samples", "movement_samples",
+}
+NUMERIC_METRICS = {
+    "duration_seconds", "average_action_interval_seconds",
+    "average_movement_magnitude", "movement_variability",
+}
+RATES = {"error_rate", "voice_error_rate"}
+SOURCES = {source.value for source in EventSource}
+FATIGUE_COMPONENTS = {"duration", "voice_error", "action_interval", "movement", "switching"}
+
+
+def validate_session_id(session_id):
+    if not isinstance(session_id, str) or not SESSION_ID_PATTERN.fullmatch(session_id):
+        raise InvalidDocument("Invalid session identifier.")
+    if PureWindowsPath(f"{session_id}.json").is_reserved():
+        raise InvalidDocument("Reserved session identifier.")
+    return session_id
+
+
+def _timestamp(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        raise InvalidDocument("Invalid session timestamp.") from None
+    if stamp.utcoffset() is None:
+        raise InvalidDocument("Session timestamp requires a UTC offset.")
+    return stamp
+
+
+def validate_session(data):
+    version(data, SCHEMA_VERSION, unversioned=True)
+    validate_session_id(data.get("session_id"))
+    start, end = _timestamp(data.get("started_at")), _timestamp(data.get("ended_at"))
+    if end < start:
+        raise InvalidDocument("Session end precedes its start.")
+    metrics = object_data(data.get("metrics"))
+    for key, value in metrics.items():
+        if key in COUNT_METRICS:
+            nonnegative_int(value)
+        elif key in NUMERIC_METRICS:
+            number(value, minimum=0)
+        elif key in RATES:
+            number(value, minimum=0, maximum=1)
+        elif key == "source_counts":
+            for source, count in object_data(value).items():
+                if source not in SOURCES:
+                    raise InvalidDocument("Unknown event source.")
+                nonnegative_int(count)
+    fatigue = object_data(data.get("fatigue"))
+    components = object_data(fatigue.get("components", {}))
+    level = fatigue.get("level")
+    if "score" not in fatigue:
+        raise InvalidDocument("Missing fatigue score.")
+    if level == "unavailable":
+        if fatigue["score"] is not None or components:
+            raise InvalidDocument("Unavailable fatigue cannot contain measurements.")
+    elif level in ("low", "medium", "high"):
+        number(fatigue["score"], minimum=0, maximum=1)
+        for component, value in components.items():
+            if component not in FATIGUE_COMPONENTS:
+                raise InvalidDocument("Unknown fatigue component.")
+            number(value, minimum=0, maximum=1)
+    else:
+        raise InvalidDocument("Unknown fatigue level.")
+    if "description" in data and not isinstance(data["description"], str):
+        raise InvalidDocument("Session description must be text.")
+    return {**data, "schema_version": SCHEMA_VERSION}
 
 
 class SessionPersistence:
-    """
-    Persistencia local de sesiones
-    de ZeroUI-AC en formato JSON.
+    SCHEMA_VERSION = SCHEMA_VERSION
+    SESSION_ID_PATTERN = SESSION_ID_PATTERN
 
-    No depende de Internet ni de
-    servicios externos.
-    """
+    def __init__(self, base_directory=None, *, storage_root=None, retention_days=None):
+        paths = StoragePaths(storage_root) if base_directory is None or storage_root is not None else None
+        self.base_directory = Path(base_directory) if base_directory is not None else paths.sessions
+        self._root = paths.root if paths else self.base_directory
+        # Reserved for a future explicit retention operation; never prunes on I/O.
+        self.retention_days = None if retention_days is None else nonnegative_int(retention_days)
 
-    SCHEMA_VERSION = 1
+    def _repository(self, session_id):
+        validate_session_id(session_id)
 
-    SESSION_ID_PATTERN = re.compile(
-        r"^[A-Za-z0-9_-]{1,128}$"
-    )
+        def validate(data):
+            value = validate_session(data)
+            if value["session_id"] != session_id:
+                raise InvalidDocument("Session identifier does not match its file.")
+            return value
 
-    def __init__(
-        self,
-        base_directory="data/sessions"
-    ):
+        return JsonRepository(self.base_directory / f"{session_id}.json", self._root, validate)
 
-        self._lock = (
-            threading.RLock()
-        )
+    def save(self, summary):
+        session_id = object_data(summary).get("session_id")
+        store = self._repository(session_id)
+        store.save(summary)
+        return store.path
 
-        self.base_directory = Path(
-            base_directory
-        )
+    def load(self, session_id):
+        data, _ = self._repository(session_id).load()
+        return data
 
-    def _validate_session_id(
-        self,
-        session_id
-    ):
-
-        if not isinstance(
-            session_id,
-            str
-        ):
-
-            raise ValueError(
-                "Identificador de sesión inválido."
-            )
-
-        if not self.SESSION_ID_PATTERN.fullmatch(
-            session_id
-        ):
-
-            raise ValueError(
-                "Identificador de sesión inválido."
-            )
-
-        return session_id
-
-    def _validate_summary(
-        self,
-        summary
-    ):
-
-        if not isinstance(
-            summary,
-            dict
-        ):
-
-            raise ValueError(
-                "El resumen de sesión debe ser un diccionario."
-            )
-
-        session_id = (
-            summary.get(
-                "session_id"
-            )
-        )
-
-        return self._validate_session_id(
-            session_id
-        )
-
-    def _get_path(
-        self,
-        session_id
-    ):
-
-        session_id = (
-            self._validate_session_id(
-                session_id
-            )
-        )
-
-        return (
-            self.base_directory
-            / f"{session_id}.json"
-        )
-
-    def save(
-        self,
-        summary
-    ):
-        """
-        Guarda una sesión mediante
-        escritura atómica.
-
-        Primero escribe un archivo temporal
-        y posteriormente reemplaza el archivo
-        definitivo.
-        """
-
-        session_id = (
-            self._validate_summary(
-                summary
-            )
-        )
-
-        with self._lock:
-
-            self.base_directory.mkdir(
-                parents=True,
-                exist_ok=True
-            )
-
-            final_path = (
-                self._get_path(
-                    session_id
-                )
-            )
-
-            temporary_path = (
-                self.base_directory
-                / f".{session_id}.tmp"
-            )
-
-            payload = {
-                **summary,
-
-                "schema_version":
-                    self.SCHEMA_VERSION,
-            }
-
-            try:
-
-                with temporary_path.open(
-                    "w",
-                    encoding="utf-8"
-                ) as file:
-
-                    json.dump(
-                        payload,
-                        file,
-                        ensure_ascii=False,
-                        indent=2,
-                        sort_keys=True
-                    )
-
-                    file.flush()
-
-                temporary_path.replace(
-                    final_path
-                )
-
-            finally:
-
-                if temporary_path.exists():
-
-                    temporary_path.unlink()
-
-            return final_path
-
-    def load(
-        self,
-        session_id
-    ):
-        """
-        Recupera una sesión almacenada.
-
-        Devuelve None si todavía
-        no existe.
-        """
-
-        with self._lock:
-
-            path = self._get_path(
-                session_id
-            )
-
-            if not path.exists():
-                return None
-
-            with path.open(
-                "r",
-                encoding="utf-8"
-            ) as file:
-
-                return json.load(
-                    file
-                )
-
-    def list_session_ids(
-        self
-    ):
-        """
-        Devuelve los identificadores
-        disponibles localmente.
-        """
-
-        with self._lock:
-
-            if (
-                not self.base_directory
-                .exists()
-            ):
-
-                return []
-
-            return sorted(
-                path.stem
-                for path
-                in self.base_directory.glob(
-                    "*.json"
-                )
-                if path.is_file()
-            )
+    def list_session_ids(self):
+        return [
+            path.stem for path in self._repository("listing").list_documents()
+            if SESSION_ID_PATTERN.fullmatch(path.stem)
+            and not PureWindowsPath(path.name).is_reserved()
+        ]

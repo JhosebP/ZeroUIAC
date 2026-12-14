@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from application.calibration.calibration_service import (
     CalibrationService
 )
@@ -49,6 +51,7 @@ from infrastructure.windows.audio_feedback_service import (
 from infrastructure.event_bus.event_bus import (
     EventBus
 )
+from infrastructure.persistence.storage_paths import StoragePaths
 
 from modules.multimodal.fusion_engine import (
     FusionEngine
@@ -382,6 +385,9 @@ def stop_interaction(system_mode_manager, api_server, voice_service, coordinator
 
 
 def main():
+    if StoragePaths().legacy_state_requires_import(Path(__file__).resolve().parent):
+        print("Hay calibración o aprendizaje sin importar. Ejecute primero la migración JSON.")
+        return 1
 
     print("")
     print("==============================")
@@ -516,13 +522,7 @@ def main():
             f"{error}"
         )
 
-    session_persistence = (
-        SessionPersistence(
-            base_directory=(
-                "data/sessions"
-            )
-        )
-    )
+    session_persistence = SessionPersistence()
 
     fusion_engine = (
         FusionEngine(

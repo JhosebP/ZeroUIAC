@@ -1,4 +1,6 @@
+from dataclasses import replace
 from statistics import mean
+from threading import RLock
 
 from infrastructure.persistence.configuration_repository import (
     ConfigurationRepository
@@ -10,11 +12,19 @@ class CalibrationService:
     Gestiona la calibración inicial del usuario.
     """
 
-    def __init__(self):
+    def __init__(self, repository=None):
 
-        self.repository = ConfigurationRepository()
+        self.repository = repository if repository is not None else ConfigurationRepository()
+        self._lock = RLock()
 
         self.profile = self.repository.load()
+
+    def _save_changes(self, **changes):
+        with self._lock:
+            candidate = replace(self.profile, **changes)
+            self.repository.save(candidate)
+            # Vision and voice keep references to this profile.
+            vars(self.profile).update(changes)
 
     def calibrate_neutral(self, samples):
         """
@@ -25,25 +35,11 @@ class CalibrationService:
         if not samples:
             return False
 
-        self.profile.neutral_yaw = mean(
-            sample["yaw"]
-            for sample in samples
-        )
-
-        self.profile.neutral_pitch = mean(
-            sample["pitch"]
-            for sample in samples
-        )
-
-        self.profile.neutral_roll = mean(
-            sample["roll"]
-            for sample in samples
-        )
-
-        self.profile.is_calibrated = True
-
-        self.repository.save(
-            self.profile
+        self._save_changes(
+            neutral_yaw=mean(sample["yaw"] for sample in samples),
+            neutral_pitch=mean(sample["pitch"] for sample in samples),
+            neutral_roll=mean(sample["roll"] for sample in samples),
+            is_calibrated=True,
         )
 
         return True
@@ -67,24 +63,11 @@ class CalibrationService:
             for sample in samples
         ]
 
-        self.profile.cervical_yaw_min = min(
-            yaw_values
-        )
-
-        self.profile.cervical_yaw_max = max(
-            yaw_values
-        )
-
-        self.profile.cervical_pitch_min = min(
-            pitch_values
-        )
-
-        self.profile.cervical_pitch_max = max(
-            pitch_values
-        )
-
-        self.repository.save(
-            self.profile
+        self._save_changes(
+            cervical_yaw_min=min(yaw_values),
+            cervical_yaw_max=max(yaw_values),
+            cervical_pitch_min=min(pitch_values),
+            cervical_pitch_max=max(pitch_values),
         )
 
         return True
@@ -95,11 +78,7 @@ class CalibrationService:
         del micrófono.
         """
 
-        self.profile.microphone_gain = gain
-
-        self.repository.save(
-            self.profile
-        )
+        self._save_changes(microphone_gain=gain)
 
     def set_selected_limb(self, limb):
         """
@@ -112,11 +91,7 @@ class CalibrationService:
         ):
             return False
 
-        self.profile.selected_limb = limb
-
-        self.repository.save(
-            self.profile
-        )
+        self._save_changes(selected_limb=limb)
 
         return True
 

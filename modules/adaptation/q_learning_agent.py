@@ -469,3 +469,18 @@ class QLearningAgent:
                 for state, values
                 in self._q_table.items()
             }
+
+    def get_persistence_snapshot(self):
+        with self._lock:
+            return self.get_q_table_snapshot(), self.epsilon
+
+    def restore_persistence_snapshot(self, table, epsilon):
+        """Apply a document already validated by the persistence layer."""
+        with self._lock:
+            restored = self.get_q_table_snapshot()
+            for state, values in table.items():
+                row = restored.setdefault(state, dict.fromkeys(self.actions, 0.0))
+                row.update(values)
+            self._q_table = restored
+            if epsilon is not None:
+                self.epsilon = max(self.epsilon_min, epsilon)
