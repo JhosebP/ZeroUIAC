@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 
 from application.calibration.calibration_service import (
@@ -52,6 +53,9 @@ from infrastructure.event_bus.event_bus import (
     EventBus
 )
 from infrastructure.persistence.storage_paths import StoragePaths
+from infrastructure.persistence.json_repository import StorageError
+from infrastructure.persistence.profile_repository import ProfileRepository
+from application.profiles.profile_lifecycle import ProfileLifecycle
 
 from modules.multimodal.fusion_engine import (
     FusionEngine
@@ -384,11 +388,22 @@ def stop_interaction(system_mode_manager, api_server, voice_service, coordinator
     return released
 
 
-def main():
+def main(*, unassigned=False):
     if StoragePaths().legacy_state_requires_import(Path(__file__).resolve().parent):
         print("Hay calibración o aprendizaje sin importar. Ejecute primero la migración JSON.")
         return 1
+    lifecycle = ProfileLifecycle()
+    try:
+        with lifecycle.motor() as mark_safety:
+            if not unassigned:
+                lifecycle.require_unassigned(ProfileRepository().load())
+            return _run_engine(mark_safety)
+    except StorageError as error:
+        print(f"No se pudo continuar con el motor: {error}")
+        return 1
 
+
+def _run_engine(mark_safety):
     print("")
     print("==============================")
     print("          ZEROUI-AC")
@@ -769,8 +784,10 @@ def main():
             api_server = None
             warn_api_unavailable()
 
+    armed = False
     try:
-
+        mark_safety(release_pending=True)
+        armed = True
         voice_service.start()
 
         vision_service.run()
@@ -789,6 +806,8 @@ def main():
             system_mode_manager, api_server, voice_service,
             multimodal_coordinator, adaptive_runtime,
         )
+        if armed and released:
+            mark_safety(release_pending=False)
 
         try:
 
@@ -997,4 +1016,6 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--unassigned", action="store_true", help="Run in the historical unassigned mode.")
+    raise SystemExit(main(unassigned=parser.parse_args().unassigned))

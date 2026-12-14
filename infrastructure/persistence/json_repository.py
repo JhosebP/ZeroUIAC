@@ -35,6 +35,10 @@ class StorageConflict(StorageError):
     pass
 
 
+class StorageBusy(StorageConflict):
+    pass
+
+
 class StorageIOError(StorageError):
     pass
 
@@ -115,7 +119,7 @@ class JsonRepository:
         return self.path.with_name(self.path.name + ".bak")
 
     @contextmanager
-    def _locked(self):
+    def exclusive(self, *, wait=True):
         lock = self.path.with_name(self.path.name + ".lock")
         try:
             self._check(self.path)
@@ -131,11 +135,16 @@ class JsonRepository:
                             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                             break
                         except OSError as error:
+                            if not wait and error.errno in (13, 36):
+                                raise StorageBusy("Another process holds the storage lease.") from None
                             if error.errno not in (13, 36) or time.monotonic() >= deadline:
                                 raise
                             time.sleep(0.025)
                 else:
-                    fcntl.flock(handle, fcntl.LOCK_EX)
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise StorageBusy("Another process holds the storage lease.") from None
                 # Closing releases the OS lock, including on exceptions.
                 yield
         except OSError:
@@ -185,6 +194,10 @@ class JsonRepository:
         if self._read(archive) != raw:
             self._replace(archive, raw)
 
+    def _prepare_recovery(self, value, raw):
+        """Prepare the validated backup under the lock, before atomic publication."""
+        return value, raw
+
     def _current(self):
         raw = self._read(self.path)
         if raw is not None:
@@ -200,6 +213,7 @@ class JsonRepository:
             except InvalidDocument:
                 self._isolate(self.backup, previous)
                 raise InvalidDocument("JSON backup is invalid; originals were preserved.") from None
+            value, previous = self._prepare_recovery(value, previous)
             self._replace(self.path, previous)
             logger.warning("Recovered a JSON document from its validated backup.")
             return value, previous
@@ -208,14 +222,14 @@ class JsonRepository:
         return None, None
 
     def load(self):
-        with self._locked():
+        with self.exclusive():
             value, raw = self._current()
             return value, _token(raw)
 
     def import_document(self, value):
         value = self.validate(value)
         raw = encode(value)
-        with self._locked():
+        with self.exclusive():
             current, previous = self._current()
             if previous is not None:
                 if current == value:
@@ -227,7 +241,7 @@ class JsonRepository:
     def save(self, value, *, expected=None):
         value = self.validate(value)
         raw = encode(value)
-        with self._locked():
+        with self.exclusive():
             current, previous = self._current()
             if _token(previous) != expected:
                 if current == value:
