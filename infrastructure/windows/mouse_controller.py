@@ -1,10 +1,30 @@
 import ctypes
+from ctypes import wintypes
+
 import pyautogui
+
+
+class _MouseInput(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _Input(ctypes.Structure):
+    # MOUSEINPUT is the largest member of the Windows INPUT union.
+    _fields_ = [("type", wintypes.DWORD), ("mouse", _MouseInput)]
 
 
 class MouseController:
 
     SAFE_MARGIN = 8
+    LEFT_DOWN = 0x0002
+    LEFT_UP = 0x0004
 
     SM_XVIRTUALSCREEN = 76
     SM_YVIRTUALSCREEN = 77
@@ -259,16 +279,7 @@ class MouseController:
         diferente al estado físico de Windows.
         """
     
-        if not self.dragging:
-            return False
-    
-        pyautogui.mouseUp(
-            button="left"
-        )
-    
-        self.dragging = False
-    
-        return True
+        return self.stop_drag()
     
     
     def left_click(self):
@@ -332,9 +343,10 @@ class MouseController:
         if self.dragging:
             return False
     
-        pyautogui.mouseDown(
-            button="left"
-        )
+        pyautogui.failSafeCheck()
+        if ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000:
+            return False
+        self._send_drag_input(self.LEFT_DOWN)
     
         self.dragging = True
     
@@ -350,13 +362,22 @@ class MouseController:
         if not self.dragging:
             return False
     
-        pyautogui.mouseUp(
-            button="left"
-        )
+        self._send_drag_input(self.LEFT_UP)
     
         self.dragging = False
     
         return True 
+
+    @staticmethod
+    def _send_drag_input(flags):
+        # PyAutoGUI's Windows mouseUp can swallow OS errors. SendInput tells
+        # us whether Windows accepted the event, without moving the cursor.
+        event = _Input(mouse=_MouseInput(dwFlags=flags))
+        sent = ctypes.windll.user32.SendInput(
+            1, ctypes.byref(event), ctypes.sizeof(event)
+        )
+        if sent != 1:
+            raise OSError("Windows did not accept the drag input event.")
 
     def is_dragging(self):
         """

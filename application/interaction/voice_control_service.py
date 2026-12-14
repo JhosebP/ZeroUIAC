@@ -22,7 +22,10 @@ from modules.voice.voice_commands import (
     SYSTEM_CONTROL_COMMANDS,
 )
 
-from application.interaction.system_mode_manager import SystemModeManager
+from application.interaction.system_mode_manager import (
+    SystemModeManager,
+    UnsafeSystemStateError,
+)
 
 from application.interaction.dictation_service import (
     DictationService
@@ -157,13 +160,21 @@ class VoiceControlService:
     def _handle_system_control(self, command, recognizer):
         if command not in SYSTEM_CONTROL_COMMANDS:
             return False
-        if self.system_mode_manager.is_suspended() and command != "zero ui activar":
+        retry = (
+            command == "zero ui suspender" and self.system_mode_manager.release_pending
+        )
+        if self.system_mode_manager.is_suspended() and command != "zero ui activar" and not retry:
             return False
 
-        if command == "zero ui suspender":
-            self.system_mode_manager.suspend()
-        elif command == "zero ui activar":
-            self.system_mode_manager.activate()
+        error_message = None
+        try:
+            if command == "zero ui suspender":
+                self.system_mode_manager.suspend()
+            elif command == "zero ui activar":
+                self.system_mode_manager.activate()
+        except UnsafeSystemStateError as error:
+            error_message = str(error)
+            print(error_message)
 
         if command in ("zero ui suspender", "zero ui activar"):
             recognizer.reset()
@@ -178,6 +189,7 @@ class VoiceControlService:
                 "level": "system_control",
                 "command": command,
                 "message": SYSTEM_CONTROL_COMMANDS[command],
+                "transition_error": error_message,
             },
         )
         try:
@@ -426,7 +438,9 @@ class VoiceControlService:
                 # Keep the command recognizer/microphone alive. All other
                 # recognized phrases and recognition errors stay silent.
                 command = recognizer.process_audio(audio)
-                if command == "zero ui activar":
+                if command == "zero ui activar" or (
+                    command == "zero ui suspender" and self.system_mode_manager.release_pending
+                ):
                     self._handle_system_control(command, recognizer)
                     return command
                 return None

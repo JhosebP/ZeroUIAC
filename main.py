@@ -101,7 +101,10 @@ from presentation.overlay.annotation_overlay import (
 from application.interaction.zoom_mode_manager import (
     ZoomModeManager
 )
-from application.interaction.system_mode_manager import SystemModeManager
+from application.interaction.system_mode_manager import (
+    SystemModeManager,
+    UnsafeSystemStateError,
+)
 
 from modules.adaptation.interaction_outcome_tracker import (
     InteractionOutcomeTracker
@@ -354,6 +357,30 @@ def warn_api_unavailable():
     print("ADVERTENCIA: API local no disponible.")
 
 
+def stop_interaction(system_mode_manager, api_server, voice_service, coordinator, adaptive_runtime):
+    released = False
+    try:
+        if api_server is not None:
+            try:
+                api_server.stop()
+            except Exception:
+                warn_api_unavailable()
+        try:
+            voice_service.stop()
+        finally:
+            coordinator.stop()
+        # Preserve final learning after event producers and consumers stop.
+        adaptive_runtime.stop()
+    finally:
+        try:
+            system_mode_manager.shutdown()
+        except UnsafeSystemStateError as error:
+            print(f"ERROR DE CIERRE: {error}")
+        else:
+            released = True
+    return released
+
+
 def main():
 
     print("")
@@ -402,7 +429,9 @@ def main():
         )
     )
 
-    system_mode_manager = SystemModeManager()
+    system_mode_manager = SystemModeManager(
+        release_held_actions=mouse_controller.stop_drag,
+    )
 
     overlay_service = (
         AnnotationOverlay(system_mode_manager=system_mode_manager)
@@ -756,29 +785,10 @@ def main():
 
     finally:
 
-        # Stop HTTP access before any dependency used by the facade is closed.
-        if api_server is not None:
-            try:
-                api_server.stop()
-            except Exception:
-                warn_api_unavailable()
-
-        voice_service.stop()
-
-        # Primero se detienen nuevos
-        # eventos y ejecuciones.
-        multimodal_coordinator.stop()
-
-        # Seguridad:
-        # ZeroUI nunca debe finalizar
-        # dejando el botón izquierdo
-        # físicamente presionado.
-        mouse_controller.stop_drag()
-
-        # Después Q-learning aprende
-        # del último intervalo mientras
-        # la sesión todavía está activa.
-        adaptive_runtime.stop()
+        released = stop_interaction(
+            system_mode_manager, api_server, voice_service,
+            multimodal_coordinator, adaptive_runtime,
+        )
 
         try:
 
@@ -980,10 +990,11 @@ def main():
         overlay_service.stop()
     
         print("")
-        print(
-            "ZeroUI-AC finalizado."
-        )
+        if released:
+            print("ZeroUI-AC finalizado.")
+
+    return 0 if released else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

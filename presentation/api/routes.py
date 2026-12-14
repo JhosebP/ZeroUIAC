@@ -1,6 +1,7 @@
 """HTTP routes that delegate exclusively to ZeroUIApplicationFacade."""
 
 from fastapi import APIRouter, HTTPException
+from application.interaction.system_mode_manager import UnsafeSystemStateError
 
 
 def create_router(facade):
@@ -9,6 +10,8 @@ def create_router(facade):
     def invoke(operation):
         try:
             return operation()
+        except UnsafeSystemStateError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from None
         except Exception:
             raise HTTPException(
                 status_code=500,

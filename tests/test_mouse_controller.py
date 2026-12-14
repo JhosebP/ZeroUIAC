@@ -1,285 +1,125 @@
-import pyautogui
+from unittest.mock import Mock
 
-from unittest.mock import patch
+import pytest
 
-from infrastructure.windows.mouse_controller import (
-    MouseController
-)
+from infrastructure.windows import mouse_controller as adapter
 
 
-def test_right_click():
-
-    mouse = MouseController()
-
-    with patch(
-        "infrastructure.windows.mouse_controller.pyautogui.click"
-    ) as mock_click:
-
-        mouse.right_click()
-
-        mock_click.assert_called_once_with(
-            button="right"
-        )
-
-
-def test_double_click():
-
-    mouse = MouseController()
-
-    with patch(
-        "infrastructure.windows.mouse_controller.pyautogui.doubleClick"
-    ) as mock_double_click:
-
-        mouse.double_click()
-
-        mock_double_click.assert_called_once_with(
-            button="left",
-            interval=0.15
-        )
+@pytest.fixture
+def drag_adapter(monkeypatch):
+    user32 = Mock()
+    user32.GetAsyncKeyState.return_value = 0
+    user32.SendInput.return_value = 1
+    monkeypatch.setattr(adapter.ctypes.windll, "user32", user32)
+    monkeypatch.setattr(adapter.pyautogui, "failSafeCheck", Mock())
+    click = Mock()
+    double_click = Mock()
+    monkeypatch.setattr(adapter.pyautogui, "click", click)
+    monkeypatch.setattr(adapter.pyautogui, "doubleClick", double_click)
+    return adapter.MouseController(), user32, click, double_click
 
 
-def test_start_drag():
-
-    mouse = MouseController()
-
-    with patch(
-        "infrastructure.windows.mouse_controller.pyautogui.mouseDown"
-    ) as mock_mouse_down:
-
-        mouse.start_drag()
-
-        mock_mouse_down.assert_called_once_with(
-            button="left"
-        )
-
-        assert mouse.is_dragging() is True
+def sent_flags(user32):
+    return [call.args[1]._obj.mouse.dwFlags for call in user32.SendInput.call_args_list]
 
 
-def test_stop_drag():
-
-    mouse = MouseController()
-
-    with patch(
-        "infrastructure.windows.mouse_controller.pyautogui.mouseDown"
-    ), patch(
-        "infrastructure.windows.mouse_controller.pyautogui.mouseUp"
-    ) as mock_mouse_up:
-
-        mouse.start_drag()
-
-        assert mouse.is_dragging() is True
-
-        mouse.stop_drag()
-
-        mock_mouse_up.assert_called_once_with(
-            button="left"
-        )
-
-        assert mouse.is_dragging() is False
+def test_right_click(drag_adapter):
+    mouse, _, click, _ = drag_adapter
+    mouse.right_click()
+    click.assert_called_once_with(button="right")
 
 
-def test_start_drag_only_once():
-
-    mouse = MouseController()
-
-    with patch(
-        "infrastructure.windows.mouse_controller.pyautogui.mouseDown"
-    ) as mock_mouse_down:
-
-        mouse.start_drag()
-        mouse.start_drag()
-
-        assert mock_mouse_down.call_count == 1
-
-
-def test_stop_drag_without_drag_does_nothing():
-
-    mouse = MouseController()
-
-    with patch(
-        "infrastructure.windows.mouse_controller.pyautogui.mouseUp"
-    ) as mock_mouse_up:
-
-        mouse.stop_drag()
-
-        mock_mouse_up.assert_not_called()
-
-def test_left_click_releases_active_drag(
-    monkeypatch
-):
-
-    events = []
-
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseDown",
-        lambda button:
-            events.append(
-                ("down", button)
-            )
-    )
-
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseUp",
-        lambda button:
-            events.append(
-                ("up", button)
-            )
-    )
-
-    monkeypatch.setattr(
-        pyautogui,
-        "click",
-        lambda button:
-            events.append(
-                ("click", button)
-            )
-    )
-
-    mouse = MouseController()
-
-    assert (
-        mouse.start_drag()
-        is True
-    )
-
-    assert (
-        mouse.is_dragging()
-        is True
-    )
-
-    mouse.left_click()
-
-    assert (
-        mouse.is_dragging()
-        is False
-    )
-
-    assert events == [
-        ("down", "left"),
-        ("up", "left"),
-        ("click", "left"),
-    ]
-
-
-def test_double_click_releases_active_drag(
-    monkeypatch
-):
-
-    events = []
-
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseDown",
-        lambda button:
-            events.append(
-                ("down", button)
-            )
-    )
-
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseUp",
-        lambda button:
-            events.append(
-                ("up", button)
-            )
-    )
-
-    monkeypatch.setattr(
-        pyautogui,
-        "doubleClick",
-        lambda button, interval:
-            events.append(
-                ("double", button)
-            )
-    )
-
-    mouse = MouseController()
-
-    mouse.start_drag()
-
+def test_double_click(drag_adapter):
+    mouse, _, _, double_click = drag_adapter
     mouse.double_click()
-
-    assert (
-        mouse.is_dragging()
-        is False
-    )
-
-    assert events == [
-        ("down", "left"),
-        ("up", "left"),
-        ("double", "left"),
-    ]
+    double_click.assert_called_once_with(button="left", interval=0.15)
 
 
-def test_drag_can_start_again_after_click(
-    monkeypatch
-):
+def test_start_drag(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    assert mouse.start_drag() and mouse.is_dragging()
+    assert sent_flags(user32) == [mouse.LEFT_DOWN]
 
-    downs = []
 
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseDown",
-        lambda button:
-            downs.append(button)
-    )
+def test_stop_drag(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    mouse.start_drag()
+    assert mouse.stop_drag() and not mouse.is_dragging()
+    assert sent_flags(user32) == [mouse.LEFT_DOWN, mouse.LEFT_UP]
 
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseUp",
-        lambda button:
-            None
-    )
 
-    monkeypatch.setattr(
-        pyautogui,
-        "click",
-        lambda button:
-            None
-    )
+def test_start_drag_only_once(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    assert mouse.start_drag()
+    assert not mouse.start_drag()
+    assert sent_flags(user32) == [mouse.LEFT_DOWN]
 
-    mouse = MouseController()
 
-    assert (
-        mouse.start_drag()
-        is True
-    )
+def test_stop_drag_without_drag_does_nothing(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    assert not mouse.stop_drag()
+    user32.SendInput.assert_not_called()
 
+
+@pytest.mark.parametrize("action,expected", [("left_click", "click"), ("double_click", "double")])
+def test_click_releases_active_drag_first(drag_adapter, action, expected):
+    mouse, user32, click, double_click = drag_adapter
+    events = []
+
+    def send(_, pointer, size):
+        assert size == adapter.ctypes.sizeof(adapter._Input)
+        events.append(pointer._obj.mouse.dwFlags)
+        return 1
+
+    user32.SendInput.side_effect = send
+    click.side_effect = lambda **_: events.append("click")
+    double_click.side_effect = lambda **_: events.append("double")
+    mouse.start_drag()
+    getattr(mouse, action)()
+    assert not mouse.is_dragging()
+    assert events == [mouse.LEFT_DOWN, mouse.LEFT_UP, expected]
+
+
+def test_drag_can_start_again_after_click(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    assert mouse.start_drag()
     mouse.left_click()
+    assert mouse.start_drag()
+    assert sent_flags(user32) == [mouse.LEFT_DOWN, mouse.LEFT_UP, mouse.LEFT_DOWN]
 
-    assert (
+
+def test_physical_button_already_held_is_not_claimed_or_released(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    user32.GetAsyncKeyState.return_value = 0x8000
+    assert not mouse.start_drag()
+    assert not mouse.stop_drag()
+    user32.SendInput.assert_not_called()
+
+
+def test_os_rejection_of_button_down_does_not_claim_it(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    user32.SendInput.return_value = 0
+    with pytest.raises(OSError):
         mouse.start_drag()
-        is True
-    )
-
-    assert downs == [
-        "left",
-        "left",
-    ]
+    assert not mouse.is_dragging()
 
 
-def test_repeated_start_drag_returns_false(
-    monkeypatch
-):
+def test_os_rejection_of_button_up_preserves_state_until_success(drag_adapter):
+    mouse, user32, *_ = drag_adapter
+    assert mouse.start_drag()
+    user32.SendInput.return_value = 0
+    with pytest.raises(OSError):
+        mouse.stop_drag()
+    assert mouse.is_dragging()
+    user32.SendInput.return_value = 1
+    assert mouse.stop_drag()
+    assert not mouse.is_dragging()
 
-    monkeypatch.setattr(
-        pyautogui,
-        "mouseDown",
-        lambda button:
-            None
-    )
 
-    mouse = MouseController()
-
-    assert (
+def test_release_works_when_pyautogui_failsafe_would_block_input(drag_adapter):
+    mouse, _, *_ = drag_adapter
+    assert mouse.start_drag()
+    adapter.pyautogui.failSafeCheck.side_effect = adapter.pyautogui.FailSafeException()
+    assert mouse.stop_drag()
+    with pytest.raises(adapter.pyautogui.FailSafeException):
         mouse.start_drag()
-        is True
-    )
-
-    assert (
-        mouse.start_drag()
-        is False
-    )

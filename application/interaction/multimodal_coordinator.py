@@ -389,6 +389,9 @@ class MultimodalCoordinator:
             if not active and command not in ('zero ui activar', 'zero ui suspender'):
                 return
             try:
+                if error := event.payload.get('transition_error'):
+                    self._show_error_feedback(error)
+                    return
                 if self.overlay_service is not None:
                     if command == 'zero ui mostrar comandos':
                         self.overlay_service.show_commands()
