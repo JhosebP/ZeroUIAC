@@ -1,3 +1,5 @@
+from contextlib import ExitStack
+from domain.models.individual_profile import Channel
 import time
 from collections import deque
 
@@ -67,7 +69,9 @@ class MultimodalVisionService:
         zoom_mode_manager=None,
         adaptive_parameters_manager=None,
         system_mode_manager=None,
+        channels=frozenset(Channel),
     ):
+        self.channels = channels
         self.event_bus = event_bus
         self.system_mode_manager = system_mode_manager
 
@@ -98,10 +102,6 @@ class MultimodalVisionService:
             .get_profile()
         )
 
-        self.face_tracker = (
-            FaceTracker()
-        )
-
         self.head_pose = (
             HeadPoseEstimator()
         )
@@ -125,10 +125,6 @@ class MultimodalVisionService:
 
         self.head_zoom_detector = (
             HeadZoomDetector()
-        )
-
-        self.hand_tracker = (
-            HandTracker()
         )
 
         self.gesture_detector = (
@@ -171,6 +167,21 @@ class MultimodalVisionService:
         self.hand_stable_frames = 0
 
         self.required_hand_frames = 3
+
+        self._resources = ExitStack()
+        self.face_tracker = self.hand_tracker = None
+
+    def open_trackers(self):
+        # The owner already registered close() before the first native allocation.
+        if Channel.HEAD in self.channels:
+            self.face_tracker = FaceTracker()
+            self._resources.callback(self.face_tracker.close)
+        if Channel.LIMB in self.channels:
+            self.hand_tracker = HandTracker()
+            self._resources.callback(self.hand_tracker.close)
+
+    def close(self):
+        self._resources.close()
 
     def _get_head_sensitivity_factor(
         self
@@ -853,13 +864,21 @@ class MultimodalVisionService:
             "guardado correctamente."
         )
 
-    def run(self):
+    def process_frame(self, frame):
+        if Channel.LIMB in self.channels:
+            self._process_limb(frame)
+        if Channel.HEAD in self.channels:
+            self._process_head(frame)
+
+    def run(self, check_voice=None):
 
         camera = cv2.VideoCapture(
             0,
             cv2.CAP_DSHOW
         )
 
+        self._resources.callback(cv2.destroyAllWindows)
+        self._resources.callback(camera.release)
         camera.set(
             cv2.CAP_PROP_FRAME_WIDTH,
             1280
@@ -876,166 +895,107 @@ class MultimodalVisionService:
         )
 
         if not camera.isOpened():
+            raise RuntimeError("No se pudo abrir la cámara.")
 
-            print(
-                "ERROR: No se pudo abrir "
-                "la cámara."
+        print("Control visual:", " + ".join(sorted(channel.value for channel in self.channels)))
+        controls = "Q: salir"
+        if Channel.HEAD in self.channels:
+            controls = "C: neutral | R: rango | " + controls
+        print(controls)
+
+        while True:
+            if check_voice is not None:
+                check_voice()
+
+            success, frame = camera.read()
+            if not success:
+                raise RuntimeError("No se pudo capturar el frame.")
+
+            frame = cv2.flip(
+                frame,
+                1
             )
 
-            return
+            self.process_frame(frame)
 
-        print("")
-        print(
-            "CONTROL MULTIMODAL VISUAL"
-        )
-        print(
-            "Cabeza + extremidad"
-        )
-        print("----------------------------")
-        print(
-            "C = calibrar posición neutra"
-        )
-        print(
-            "R = calibrar rango cervical"
-        )
-        print(
-            "Q = salir"
-        )
-        print("----------------------------")
+            cv2.putText(
+                frame,
+                (
+                    "ZeroUI-AC - "
+                    "Multimodal"
+                ),
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (255, 255, 255),
+                2
+            )
 
-        try:
+            if Channel.LIMB in self.channels:
+                cv2.putText(frame, f"Extremidad: {self.profile.selected_limb}",
+                            (20, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
-            while True:
+            cv2.putText(
+                frame,
+                controls,
+                (20, 690),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (255, 255, 255),
+                2
+            )
 
-                success, frame = (
-                    camera.read()
-                )
+            cv2.imshow(
+                (
+                    "ZeroUI-AC - "
+                    "Control multimodal"
+                ),
+                frame
+            )
 
-                if not success:
+            key = (
+                cv2.waitKey(1)
+                & 0xFF
+            )
 
-                    print(
-                        "ERROR: No se pudo "
-                        "capturar el frame."
+            if key == ord("q"):
+                break
+
+            current_time = (
+                time.time()
+            )
+
+            if Channel.HEAD not in self.channels:
+                continue
+
+            if key == ord("c"):
+
+                if (
+                    current_time
+                    - self.last_neutral_calibration
+                    >= self.calibration_cooldown
+                ):
+
+                    self.last_neutral_calibration = (
+                        current_time
                     )
 
-                    break
+                    self._calibrate_neutral()
 
-                frame = cv2.flip(
-                    frame,
-                    1
-                )
+            if key == ord("r"):
 
-                self._process_limb(
-                    frame
-                )
+                if (
+                    not self.range_calibration
+                    and current_time
+                    - self.last_range_calibration
+                    >= self.calibration_cooldown
+                ):
 
-                self._process_head(
-                    frame
-                )
-
-                cv2.putText(
-                    frame,
-                    (
-                        "ZeroUI-AC - "
-                        "Multimodal"
-                    ),
-                    (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (255, 255, 255),
-                    2
-                )
-
-                cv2.putText(
-                    frame,
-                    (
-                        "Extremidad: "
-                        f"{self.profile.selected_limb}"
-                    ),
-                    (20, 75),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
-                    (255, 255, 255),
-                    2
-                )
-
-                cv2.putText(
-                    frame,
-                    (
-                        "C: neutral | "
-                        "R: rango | "
-                        "Q: salir"
-                    ),
-                    (20, 690),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
-                    (255, 255, 255),
-                    2
-                )
-
-                cv2.imshow(
-                    (
-                        "ZeroUI-AC - "
-                        "Control multimodal"
-                    ),
-                    frame
-                )
-
-                key = (
-                    cv2.waitKey(1)
-                    & 0xFF
-                )
-
-                if key == ord("q"):
-                    break
-
-                current_time = (
-                    time.time()
-                )
-
-                if key == ord("c"):
-
-                    if (
+                    self.last_range_calibration = (
                         current_time
-                        - self.last_neutral_calibration
-                        >= self.calibration_cooldown
-                    ):
+                    )
 
-                        self.last_neutral_calibration = (
-                            current_time
-                        )
-
-                        self._calibrate_neutral()
-
-                if key == ord("r"):
-
-                    if (
-                        not self.range_calibration
-                        and current_time
-                        - self.last_range_calibration
-                        >= self.calibration_cooldown
-                    ):
-
-                        self.last_range_calibration = (
-                            current_time
-                        )
-
-                        self._start_range_calibration()
-
-        finally:
-
-            camera.release()
-
-            self.face_tracker.close()
-
-            self.hand_tracker.close()
-
-            cv2.destroyAllWindows()
-
-            print(
-                "Control multimodal "
-                "visual finalizado."
-            )
+                    self._start_range_calibration()
 
     def _limb_has_control(self):
         """

@@ -204,6 +204,10 @@ class AdaptiveChannelWeights:
                 ],
             )
 
+    def restore(self, snapshot):
+        with self._lock:
+            self._weights = {source: getattr(snapshot, source.value) for source in self.SUPPORTED_SOURCES}
+
     def reset(self):
         """
         Restaura todos los canales

@@ -37,6 +37,7 @@ class MagnificationController:
         self._initialized = False
 
         self._closed = False
+        self.release_errors = []
 
         self._worker_thread = (
             threading.Thread(
@@ -48,11 +49,9 @@ class MagnificationController:
             )
         )
 
+    def start(self):
         self._worker_thread.start()
-
-        self._ready.wait(
-            timeout=3.0
-        )
+        self._ready.wait(timeout=3.0)
 
     def _configure_api(self):
 
@@ -179,20 +178,12 @@ class MagnificationController:
 
         finally:
 
-            try:
-
-                self._reset_native()
-
-            except Exception:
-                pass
-
-            try:
-
-                self._dll \
-                    .MagUninitialize()
-
-            except Exception:
-                pass
+            for operation in (self._reset_native, self._dll.MagUninitialize):
+                try:
+                    if not operation():
+                        raise RuntimeError("Windows no confirmó la liberación de la ampliación.")
+                except Exception as error:
+                    self.release_errors.append(error)
 
             self._initialized = False
 

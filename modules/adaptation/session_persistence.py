@@ -93,11 +93,14 @@ class SessionPersistence:
         # Reserved for a future explicit retention operation; never prunes on I/O.
         self.retention_days = None if retention_days is None else nonnegative_int(retention_days)
 
+    def _validate_summary(self, data):
+        return validate_session(data)
+
     def _repository(self, session_id):
         validate_session_id(session_id)
 
         def validate(data):
-            value = validate_session(data)
+            value = self._validate_summary(data)
             if value["session_id"] != session_id:
                 raise InvalidDocument("Session identifier does not match its file.")
             return value

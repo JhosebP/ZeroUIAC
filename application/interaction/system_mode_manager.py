@@ -38,6 +38,11 @@ class SystemModeManager:
                     ) from error
                 self._release_pending = False
 
+    def begin_close(self):
+        # Close admission before waiting on input threads. The runtime alone
+        # may still evaluate a final interval under the processing barrier.
+        self._closing = True
+
     def shutdown(self):
         with self._lock:
             self._closing = True
@@ -74,12 +79,12 @@ class SystemModeManager:
             return self._generation
 
     @contextmanager
-    def processing(self, timestamp=None, generation=None):
+    def processing(self, timestamp=None, generation=None, *, finalizing=False):
         # Callers hold this barrier through execution and metric recording.
         # A timestamp rejects events queued before the latest transition.
         with self._lock:
             yield (
-                not self._suspended
+                not self._suspended and (finalizing or not self._closing)
                 and (timestamp is None or timestamp >= self._accept_after)
                 and (generation is None or generation == self._generation)
             )

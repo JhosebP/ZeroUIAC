@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import threading
 import time
 
@@ -76,7 +77,12 @@ class AdaptiveRuntimeController:
         clock=None,
         on_adaptation=None,
         system_mode_manager=None,
+        checkpoint=None,
     ):
+        self.checkpoint = checkpoint
+        self._sequence = 0
+        self._pending_id = None
+        self._origin = None
 
         if adaptation_interval_seconds < 0:
 
@@ -734,6 +740,64 @@ class AdaptiveRuntimeController:
         except Exception:
             return None
 
+    def _begin_action(self):
+        # Capture before choose_action, which can also create a new Q row.
+        self._sequence += 1
+        self._origin = (
+            self.q_agent.get_persistence_snapshot(),
+            self.checkpoint.generation if self.checkpoint is not None else None,
+            self._observation_snapshot("parameters_manager"),
+            self._observation_snapshot("channel_weights"),
+        )
+        self._pending_id = self._sequence
+
+    def _consume(self):
+        self._pending_id = None
+        self._previous_state = self._previous_action = self._origin = None
+
+    def _discard(self):
+        if self._origin is not None:
+            (table, epsilon), generation, parameters, weights = self._origin
+            self._consume()
+            self.q_agent.restore_persistence_snapshot(table, epsilon, replace=True)
+            if self.checkpoint is not None:
+                self.checkpoint.restore_generation(generation)
+            else:
+                if parameters is not None:
+                    self.action_applier.parameters_manager.restore(parameters)
+                if weights is not None:
+                    self.action_applier.channel_weights.restore(weights)
+
+    @contextmanager
+    def _transaction(self):
+        with self._lock:
+            try:
+                yield
+            except BaseException as error:
+                self._last_error = f"{type(error).__name__}: {error}"
+                self._discard()
+                self._baseline_snapshot = None
+                raise
+
+    def _evaluate(self, snapshot, outcomes, current_state, *, terminal):
+        # Both paths own the same lock. Consume before any subsequent choice.
+        if self._pending_id is None:
+            return None, None
+        context = self._build_reward_context(
+            self._baseline_snapshot, snapshot, self._baseline_outcome_snapshot, outcomes
+        )
+        reward = self.reward_calculator.calculate(context)
+        self.q_agent.update(
+            state=self._previous_state, action=self._previous_action,
+            reward=reward, next_state=current_state, terminal=terminal,
+        )
+        self.q_agent.decay_exploration()
+        if self.checkpoint is not None:
+            self.checkpoint.confirm(self.q_agent)
+        self._consume()
+        self._last_reward = reward
+        return reward, context
+
     def step(
         self,
         force=False
@@ -758,6 +822,10 @@ class AdaptiveRuntimeController:
             self._baseline_snapshot = self.session_manager.get_snapshot()
             self._baseline_outcome_snapshot = self._get_outcome_snapshot()
             self._last_adaptation_time = self._clock()
+            if self.checkpoint is not None:
+                self._discard()
+            else:
+                self._consume()
             # Do not credit a pre-suspension action with a post-resume reward.
             self._previous_state = None
             self._previous_action = None
@@ -770,21 +838,22 @@ class AdaptiveRuntimeController:
         de adaptación.
         """
 
-        snapshot = (
-            self.session_manager
-            .get_snapshot()
-        )
+        with self._transaction():
+            if self._stop_event.is_set():
+                return None
+            snapshot = (
+                self.session_manager
+                .get_snapshot()
+            )
 
-        outcome_snapshot = (
-            self._get_outcome_snapshot()
-        )
+            outcome_snapshot = (
+                self._get_outcome_snapshot()
+            )
 
-        if snapshot is None:
-            return None
+            if snapshot is None:
+                return None
 
-        now = self._clock()
-
-        with self._lock:
+            now = self._clock()
 
             if (
                 self._baseline_snapshot
@@ -844,47 +913,10 @@ class AdaptiveRuntimeController:
                 )
             )
 
-            reward = None
-            context = None
-
-            if (
-                self._previous_state
-                is not None
-                and self._previous_action
-                is not None
-            ):
-
-                context = (
-                    self._build_reward_context(
-                        self._baseline_snapshot,
-                        snapshot,
-                        self._baseline_outcome_snapshot,
-                        outcome_snapshot
-                    )
-                )
-
-                reward = (
-                    self.reward_calculator
-                    .calculate(
-                        context
-                    )
-                )
-
-                self.q_agent.update(
-                    state=(
-                        self._previous_state
-                    ),
-                    action=(
-                        self._previous_action
-                    ),
-                    reward=reward,
-                    next_state=current_state,
-                    terminal=False,
-                )
-
-                self.q_agent \
-                    .decay_exploration()
-
+            reward, context = self._evaluate(
+                snapshot, outcome_snapshot, current_state, terminal=False
+            )
+            self._begin_action()
             action = (
                 self.q_agent
                 .choose_action(
@@ -977,7 +1009,7 @@ class AdaptiveRuntimeController:
         if self.system_mode_manager is None:
             return self._finalize_active()
 
-        with self.system_mode_manager.processing() as active:
+        with self.system_mode_manager.processing(finalizing=True) as active:
             if not active or self._rebaseline_after_system_transition():
                 return None
             return self._finalize_active()
@@ -988,19 +1020,18 @@ class AdaptiveRuntimeController:
         aplicar una nueva modificación.
         """
 
-        snapshot = (
-            self.session_manager
-            .get_snapshot()
-        )
+        with self._transaction():
+            snapshot = (
+                self.session_manager
+                .get_snapshot()
+            )
 
-        outcome_snapshot = (
-            self._get_outcome_snapshot()
-        )
+            outcome_snapshot = (
+                self._get_outcome_snapshot()
+            )
 
-        if snapshot is None:
-            return None
-
-        with self._lock:
+            if snapshot is None:
+                return None
 
             if (
                 self._baseline_snapshot
@@ -1030,32 +1061,9 @@ class AdaptiveRuntimeController:
                 )
             )
 
-            context = (
-                self._build_reward_context(
-                    self._baseline_snapshot,
-                    snapshot,
-                    self._baseline_outcome_snapshot,
-                    outcome_snapshot
-                )
+            reward, _ = self._evaluate(
+                snapshot, outcome_snapshot, current_state, terminal=True
             )
-
-            reward = (
-                self.reward_calculator
-                .calculate(
-                    context
-                )
-            )
-
-            self.q_agent.update(
-                state=self._previous_state,
-                action=self._previous_action,
-                reward=reward,
-                next_state=current_state,
-                terminal=True,
-            )
-
-            self.q_agent \
-                .decay_exploration()
 
             self._baseline_snapshot = (
                 snapshot
@@ -1153,14 +1161,10 @@ class AdaptiveRuntimeController:
 
             self._stop_event.set()
 
-        if thread is not None:
-
-            thread.join(
-                timeout=(
-                    self.worker_poll_seconds
-                    + 1.0
-                )
-            )
+        if thread is not None and thread.ident is not None:
+            thread.join(timeout=self.worker_poll_seconds + 1.0)
+            if thread.is_alive():
+                raise RuntimeError("No se confirmó el cierre adaptativo dentro del plazo.")
 
         try:
 
@@ -1176,7 +1180,8 @@ class AdaptiveRuntimeController:
                 )
 
         with self._lock:
-
+            if self.checkpoint is not None:
+                self._discard()
             self._running = False
             self._thread = None
 

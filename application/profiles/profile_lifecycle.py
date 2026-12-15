@@ -56,13 +56,9 @@ class ProfileLifecycle:
         return revision
 
     @staticmethod
-    def require_unassigned(registry):
+    def require_certain_selection(registry):
         if registry.recovery_id is not None:
             raise ProfileRuntimeBlocked(
                 "Catálogo recuperado de un respaldo. Confirme la selección de perfil o la ausencia "
                 "de selección. Para una sola ejecución histórica use --unassigned."
-            )
-        if registry.selected_id is not None:
-            raise ProfileRuntimeBlocked(
-                "Personalized execution requires isolated learning and sessions (ZERO-DEV-004)."
             )

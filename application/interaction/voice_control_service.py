@@ -105,6 +105,9 @@ class VoiceControlService:
         )
 
         self.thread = None
+        self._ready = threading.Event()
+        self._failure = None
+        self.release_error = None
 
     def _publish_voice_error(
         self,
@@ -468,27 +471,7 @@ class VoiceControlService:
 
     def _run(self):
 
-        try:
-
-            recognizer = VoiceRecognizer(
-                sample_rate=(
-                    self.profile
-                    .microphone_sample_rate
-                )
-            )
-
-        except FileNotFoundError as error:
-
-            print("")
-            print(
-                "ERROR DE VOZ:"
-            )
-
-            print(
-                error
-            )
-
-            return
+        recognizer = VoiceRecognizer(sample_rate=self.profile.microphone_sample_rate)
 
         microphone = MicrophoneStream(
             sample_rate=(
@@ -502,8 +485,10 @@ class VoiceControlService:
         )
 
         try:
-
+            if self.stop_event.is_set():
+                return
             microphone.start()
+            self._ready.set()
 
             print(
                 "Reconocimiento de voz iniciado."
@@ -517,6 +502,8 @@ class VoiceControlService:
                     microphone.read()
                 )
 
+                if self.stop_event.is_set():
+                    break
                 if audio is None:
                     continue
 
@@ -527,27 +514,52 @@ class VoiceControlService:
 
         finally:
 
-            microphone.stop()
+            try:
+                microphone.stop()
+            except Exception as error:
+                # Preserve any simultaneous recognition error independently.
+                self.release_error = error
+
+    def _worker(self):
+        try:
+            self._run()
+        except Exception as error:
+            self._failure = error
+        finally:
+            self._ready.set()
+
+    def require_running(self):
+        if self._failure is not None or not self.thread.is_alive():
+            raise RuntimeError("No está disponible la voz para suspensión y reactivación.") from self._failure
 
     def start(self):
 
+        self._ready.clear()
+        self._failure = None
+        self.release_error = None
         self.stop_event.clear()
 
         self.thread = (
             threading.Thread(
-                target=self._run,
+                target=self._worker,
                 daemon=True
             )
         )
 
         self.thread.start()
+        if not self._ready.wait(timeout=30):
+            raise RuntimeError("Tiempo de inicio de voz agotado.")
+        self.require_running()
+
+    @property
+    def worker_error(self):
+        return self._failure
 
     def stop(self):
 
         self.stop_event.set()
 
-        if self.thread is not None:
-
-            self.thread.join(
-                timeout=2
-            )
+        if self.thread is not None and self.thread.ident is not None:
+            self.thread.join(timeout=2)
+            if self.thread.is_alive():
+                raise RuntimeError("No se pudo confirmar el cierre del servicio de voz.")

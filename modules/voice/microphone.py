@@ -79,7 +79,15 @@ class MicrophoneStream:
 
         if self.stream is not None:
 
-            self.stream.stop()
-            self.stream.close()
-
-            self.stream = None
+            stream, self.stream = self.stream, None
+            try:
+                stream.stop()
+            except Exception as stop_error:
+                try:
+                    stream.close()
+                except Exception as close_error:
+                    raise RuntimeError(
+                        f"Error de parada: {stop_error}. Error de cierre: {close_error}"
+                    ) from stop_error
+                raise
+            stream.close()

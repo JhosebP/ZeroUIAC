@@ -198,7 +198,7 @@ class ProfileRepository:
         )
 
     def save(self, registry):
-        self._store.save({
+        return self._store.save({
             "schema_version": 2,
             "recovery_id": None if registry.recovery_id is None else str(registry.recovery_id),
             "profiles": {str(key): _profile_json(value) for key, value in registry.profiles.items()},

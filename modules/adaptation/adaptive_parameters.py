@@ -178,6 +178,11 @@ class AdaptiveParametersManager:
                 )
             )
 
+    def restore(self, snapshot):
+        with self._lock:
+            self._head_factor = snapshot.head_sensitivity_factor
+            self._limb_factor = snapshot.limb_sensitivity_factor
+
     def reset(self):
         """
         Restaura los parámetros originales.

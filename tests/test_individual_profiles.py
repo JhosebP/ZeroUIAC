@@ -10,6 +10,7 @@ import pytest
 
 from application.profiles.profile_lifecycle import ProfileLifecycle, ProfileRuntimeBlocked
 from application.profiles.profile_service import ProfileNotFound, ProfileService
+from domain.models.calibration_profile import CalibrationProfile
 from domain.models.individual_profile import SetupMode, SetupStatus
 from infrastructure.persistence.json_repository import (
     InvalidDocument, StorageBusy, StorageConflict, StorageIOError, UnsupportedVersion,
@@ -17,6 +18,12 @@ from infrastructure.persistence.json_repository import (
 from infrastructure.persistence.profile_repository import ProfileRepository
 from infrastructure.persistence.storage_paths import StoragePaths
 from main import main
+
+
+def historical_bytes(path, paths):
+    if path == paths.calibration:
+        return json.dumps(CalibrationProfile().to_dict()).encode()
+    return b"historical sentinel"
 
 
 def change(service, method, *args, **kwargs):
@@ -306,12 +313,12 @@ def test_main_respects_selection_and_historical_data_remains_untouched(tmp_path,
     historical = [paths.calibration, paths.learning, paths.sessions / "synthetic.json"]
     for path in historical:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"historical sentinel")
+        path.write_bytes(historical_bytes(path, paths))
     calls = []
 
-    def simulate(mark_safety):
+    def simulate(mark_safety, context, paths, tracker):
         mark_safety(release_pending=True)
-        calls.append("legacy entry")
+        calls.append(context.profile_id)
         mark_safety(release_pending=False)
         return 0
 
@@ -322,10 +329,10 @@ def test_main_respects_selection_and_historical_data_remains_untouched(tmp_path,
     assert main() == 0  # A single pending profile is not auto-selected.
     ready = voice_only(service, pending)
     change(service, "select", ready.profile_id)
-    assert main() == 1
+    assert main() == 0
     assert main(unassigned=True) == 0
-    assert calls == ["legacy entry"] * 3
-    assert all(path.read_bytes() == b"historical sentinel" for path in historical)
+    assert calls == [None, None, ready.profile_id, None]
+    assert all(path.read_bytes() == historical_bytes(path, paths) for path in historical)
     assert set(paths.unassigned.rglob("*.json")) == set(historical)
 
 
@@ -337,19 +344,19 @@ def simulated_start(tmp_path, monkeypatch):
     history = [paths.calibration, paths.learning, paths.sessions / "synthetic.json"]
     for path in history:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"historical sentinel")
+        path.write_bytes(historical_bytes(path, paths))
     calls = []
 
-    def simulate(mark_safety):
+    def simulate(mark_safety, context, paths, tracker):
         mark_safety(release_pending=True)
-        calls.append("historical")
+        calls.append(context.profile_id or "historical")
         mark_safety(release_pending=False)
         return 0
 
     monkeypatch.setattr("main._run_engine", simulate)
     yield ProfileService(), registry_path(paths.root), calls
     assert set(paths.unassigned.rglob("*.json")) == set(history)
-    assert all(path.read_bytes() == b"historical sentinel" for path in history)
+    assert all(path.read_bytes() == historical_bytes(path, paths) for path in history)
 
 
 @pytest.fixture
@@ -357,7 +364,8 @@ def damaged_selection(simulated_start):
     service, path, calls = simulated_start
     key = voice_only(service, create(service)).profile_id
     change(service, "select", key)
-    assert main() == 1 and not calls
+    assert main() == 0 and calls == [key]
+    calls.clear()
     assert json.loads(path.with_suffix(".json.bak").read_bytes())["selected"] is None
     path.write_bytes(b"broken")
     return service, path, calls, key
@@ -411,8 +419,8 @@ def test_h01_explicit_resolution(damaged_selection, personal):
     assert service.snapshot().recovery_id == snapshot.recovery_id
     service.select(key if personal else None, revision=snapshot.revision)
     assert ProfileService().snapshot().recovery_id is None
-    assert main() == (1 if personal else 0)
-    assert calls == ([] if personal else ["historical"])
+    assert main() == 0
+    assert calls == [key if personal else "historical"]
 
 
 def test_h01_atomic_recovery_write_failure(damaged_selection, monkeypatch):

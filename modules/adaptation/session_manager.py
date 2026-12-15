@@ -71,7 +71,7 @@ class SessionManager:
 
             return self._session_id
 
-    def start_session(self):
+    def start_session(self, session_id=None):
         """
         Inicia una nueva sesión.
 
@@ -88,7 +88,7 @@ class SessionManager:
                 )
 
             self._session_id = (
-                str(uuid4())
+                session_id or str(uuid4())
             )
 
             self._started_at = (

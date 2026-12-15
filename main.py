@@ -1,9 +1,10 @@
+from application.interaction.engine_resources import EngineResources, stop_interaction
 import argparse
 from pathlib import Path
 
-from application.calibration.calibration_service import (
-    CalibrationService
-)
+from application.profiles.execution_context import execution_context
+from domain.models.individual_profile import Channel
+from modules.adaptation.profile_learning import ProfileLearning
 
 from application.interaction.voice_control_service import (
     VoiceControlService
@@ -54,7 +55,6 @@ from infrastructure.event_bus.event_bus import (
 )
 from infrastructure.persistence.storage_paths import StoragePaths
 from infrastructure.persistence.json_repository import StorageError
-from infrastructure.persistence.profile_repository import ProfileRepository
 from application.profiles.profile_lifecycle import ProfileLifecycle
 
 from modules.multimodal.fusion_engine import (
@@ -63,10 +63,6 @@ from modules.multimodal.fusion_engine import (
 
 from modules.adaptation.session_manager import (
     SessionManager
-)
-
-from modules.adaptation.session_persistence import (
-    SessionPersistence
 )
 
 from modules.adaptation.adaptive_parameters import (
@@ -110,7 +106,6 @@ from application.interaction.zoom_mode_manager import (
 )
 from application.interaction.system_mode_manager import (
     SystemModeManager,
-    UnsafeSystemStateError,
 )
 
 from modules.adaptation.interaction_outcome_tracker import (
@@ -364,46 +359,23 @@ def warn_api_unavailable():
     print("ADVERTENCIA: API local no disponible.")
 
 
-def stop_interaction(system_mode_manager, api_server, voice_service, coordinator, adaptive_runtime):
-    released = False
-    try:
-        if api_server is not None:
-            try:
-                api_server.stop()
-            except Exception:
-                warn_api_unavailable()
-        try:
-            voice_service.stop()
-        finally:
-            coordinator.stop()
-        # Preserve final learning after event producers and consumers stop.
-        adaptive_runtime.stop()
-    finally:
-        try:
-            system_mode_manager.shutdown()
-        except UnsafeSystemStateError as error:
-            print(f"ERROR DE CIERRE: {error}")
-        else:
-            released = True
-    return released
-
-
 def main(*, unassigned=False):
-    if StoragePaths().legacy_state_requires_import(Path(__file__).resolve().parent):
+    paths = StoragePaths()
+    if paths.legacy_state_requires_import(Path(__file__).resolve().parent):
         print("Hay calibración o aprendizaje sin importar. Ejecute primero la migración JSON.")
         return 1
-    lifecycle = ProfileLifecycle()
+    lifecycle = ProfileLifecycle(paths.root)
     try:
         with lifecycle.motor() as mark_safety:
-            if not unassigned:
-                lifecycle.require_unassigned(ProfileRepository().load())
-            return _run_engine(mark_safety)
-    except StorageError as error:
+            tracker = InteractionOutcomeTracker()
+            with execution_context(paths, lifecycle, unassigned, tracker) as context:
+                return _run_engine(mark_safety, context, paths, tracker)
+    except (StorageError, RuntimeError) as error:
         print(f"No se pudo continuar con el motor: {error}")
         return 1
 
 
-def _run_engine(mark_safety):
+def _run_engine(mark_safety, context, paths, interaction_outcome_tracker):
     print("")
     print("==============================")
     print("          ZEROUI-AC")
@@ -411,63 +383,10 @@ def _run_engine(mark_safety):
     print("==============================")
     print("")
 
-    calibration_service = (
-        CalibrationService()
-    )
-
+    calibration_service = context.calibration
     profile = (
         calibration_service
         .get_profile()
-    )
-
-    mouse_controller = (
-        MouseController()
-    )
-
-    magnification_controller = (
-        MagnificationController()
-    )
-
-    zoom_service = (
-        ZoomService(
-            magnification_controller=(
-                magnification_controller
-            ),
-            mouse_controller=(
-                mouse_controller
-            )
-        )
-    )
-
-    keyboard_controller = (
-        KeyboardController()
-    )
-
-    action_executor = (
-        ActionExecutor(
-            mouse_controller,
-            keyboard_controller
-        )
-    )
-
-    system_mode_manager = SystemModeManager(
-        release_held_actions=mouse_controller.stop_drag,
-    )
-
-    overlay_service = (
-        AnnotationOverlay(system_mode_manager=system_mode_manager)
-    )
-
-    overlay_service.start()
-
-    audio_feedback_service = (
-        AudioFeedbackService(
-            enabled=True
-        )
-    )
-
-    event_bus = (
-        EventBus()
     )
 
     # ---------------------------------
@@ -503,8 +422,11 @@ def _run_engine(mark_safety):
         )
     )
 
+    personal = context.profile_id is not None
+    print("Modo de ejecución:", context.mode)
     q_learning_persistence = (
-        QLearningPersistence()
+        ProfileLearning(paths, context.profile_id, adaptive_parameters_manager, adaptive_channel_weights)
+        if personal else QLearningPersistence(storage_root=paths.root)
     )
 
     try:
@@ -531,13 +453,115 @@ def _run_engine(mark_safety):
             )
 
     except ValueError as error:
-
+        if personal:
+            raise StorageError(f"No se pudo iniciar el aprendizaje individual: {error}") from error
         print(
             "ADVERTENCIA Q-LEARNING: "
             f"{error}"
         )
 
-    session_persistence = SessionPersistence()
+    resources = EngineResources()
+    mark_safety(release_pending=True)
+    status = 0
+    try:
+        _interact(resources, context, interaction_outcome_tracker, profile, calibration_service,
+                  adaptive_parameters_manager, adaptive_channel_weights, adaptive_action_applier,
+                  q_learning_agent, q_learning_persistence if personal else None)
+    except KeyboardInterrupt:
+        print("Interrupción solicitada por el usuario.")
+        if not resources.started:
+            status = 1
+    except Exception as error:
+        print(f"Error de ejecución: {type(error).__name__}: {error}")
+        status = 3 if isinstance(error, StorageError) else 1
+    finally:
+        resources.close()
+
+    if resources.voice is not None and resources.voice.worker_error is not None:
+        error = resources.voice.worker_error
+        print(f"Error del trabajador de voz: {type(error).__name__}: {error}")
+        status = max(status, 1)
+    if resources.runtime is not None:
+        error = resources.runtime.get_last_error()
+        if error:
+            print(f"Evaluación adaptativa incompleta: {error}")
+            status = max(status, 2)
+
+    if not resources.errors:
+        try:
+            mark_safety(release_pending=False)
+        except StorageError as error:
+            print(f"No se pudo confirmar el cierre en disco: {error}")
+            status = 4
+    else:
+        print("Liberación sin confirmar. Se conserva el marcador preventivo.")
+        status = 4
+
+    if resources.started:
+        status = max(status, _persist(
+            resources.sessions, interaction_outcome_tracker, adaptive_parameters_manager,
+            adaptive_channel_weights, q_learning_agent, q_learning_persistence, resources.runtime,
+        ))
+    if status == 0:
+        print("ZeroUI-AC finalizado.")
+    return status
+
+
+def _interact(resources, context, interaction_outcome_tracker, profile, calibration_service,
+              adaptive_parameters_manager, adaptive_channel_weights, adaptive_action_applier,
+              q_learning_agent, checkpoint):
+    mouse_controller = resources.mouse = (
+        MouseController()
+    )
+
+    magnification_controller = resources.magnifier = (
+        MagnificationController()
+    )
+
+    magnification_controller.start()
+    zoom_service = resources.zoom = (
+        ZoomService(
+            magnification_controller=(
+                magnification_controller
+            ),
+            mouse_controller=(
+                mouse_controller
+            )
+        )
+    )
+
+    keyboard_controller = (
+        KeyboardController()
+    )
+
+    action_executor = (
+        ActionExecutor(
+            mouse_controller,
+            keyboard_controller
+        )
+    )
+
+    system_mode_manager = resources.mode = SystemModeManager(
+        release_held_actions=mouse_controller.stop_drag,
+    )
+
+    overlay_service = resources.overlay = (
+        AnnotationOverlay(system_mode_manager=system_mode_manager)
+    )
+
+    overlay_service.start()
+
+    audio_feedback_service = (
+        AudioFeedbackService(
+            enabled=True
+        )
+    )
+
+    event_bus = (
+        EventBus()
+    )
+
+    session_persistence = context.sessions
 
     fusion_engine = (
         FusionEngine(
@@ -553,10 +577,6 @@ def _run_engine(mark_safety):
                 session_persistence
             )
         )
-    )
-
-    interaction_outcome_tracker = (
-        InteractionOutcomeTracker()
     )
 
     adaptive_runtime = (
@@ -584,10 +604,11 @@ def _run_engine(mark_safety):
 
             min_user_events=5,
             on_adaptation=print_adaptation_summary,
+            checkpoint=checkpoint,
         )
     )
 
-    multimodal_coordinator = (
+    multimodal_coordinator = resources.coordinator = (
         MultimodalCoordinator(
             system_mode_manager=system_mode_manager,
             event_bus=event_bus,
@@ -627,35 +648,7 @@ def _run_engine(mark_safety):
         ZoomModeManager()
     )
 
-    try:
-
-        dictation_recognizer = (
-            DictationRecognizer(
-                sample_rate=(
-                    profile
-                    .microphone_sample_rate
-                )
-            )
-        )
-
-    except FileNotFoundError as error:
-
-        print("")
-        print(
-            "ERROR DE DICTADO:"
-        )
-
-        print(
-            error
-        )
-
-        multimodal_coordinator.stop()
-
-        overlay_service.stop()
-
-        zoom_service.close()
-
-        return
+    dictation_recognizer = DictationRecognizer(sample_rate=profile.microphone_sample_rate)
 
     text_input_controller = (
         TextInputController()
@@ -692,8 +685,10 @@ def _run_engine(mark_safety):
         )
     )
 
-    vision_service = (
-        MultimodalVisionService(
+    vision_service = None
+    if context.channels & {Channel.HEAD, Channel.LIMB}:
+        vision_service = resources.vision = MultimodalVisionService(
+            channels=context.channels,
             system_mode_manager=system_mode_manager,
             event_bus=event_bus,
 
@@ -713,7 +708,8 @@ def _run_engine(mark_safety):
                 adaptive_parameters_manager
             )
         )
-    )
+
+        vision_service.open_trackers()
 
     api_server = None
     try:
@@ -735,9 +731,10 @@ def _run_engine(mark_safety):
     except Exception:
         warn_api_unavailable()
 
+    resources.sessions = session_manager
     session_id = (
         session_manager
-        .start_session()
+        .start_session(context.session_id)
     )
 
     print("")
@@ -747,6 +744,7 @@ def _run_engine(mark_safety):
     )
     print("")
 
+    resources.runtime = adaptive_runtime
     adaptive_started = (
         adaptive_runtime.start()
     )
@@ -775,244 +773,212 @@ def _run_engine(mark_safety):
 
     if api_server is not None:
         try:
+            resources.api = api_server
             api_server.start()
         except Exception:
-            try:
-                api_server.stop()
-            except Exception:
-                pass
-            api_server = None
             warn_api_unavailable()
 
-    armed = False
+    resources.voice = voice_service
+    voice_service.start()
+    resources.started = True
+    if vision_service is None:
+        print("Solo voz. Pulse Ctrl+C para salir.")
+        while voice_service.thread.is_alive():
+            voice_service.stop_event.wait(0.25)
+        raise RuntimeError("El servicio de voz se detuvo inesperadamente.")
+    vision_service.run(check_voice=voice_service.require_running)
+
+
+def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_manager,
+             adaptive_channel_weights, q_learning_agent, q_learning_persistence, adaptive_runtime):
+    status = 0
     try:
-        mark_safety(release_pending=True)
-        armed = True
-        voice_service.start()
 
-        vision_service.run()
-
-    except KeyboardInterrupt:
-
-        print("")
-        print(
-            "Interrupción solicitada "
-            "por el usuario."
-        )
-
-    finally:
-
-        released = stop_interaction(
-            system_mode_manager, api_server, voice_service,
-            multimodal_coordinator, adaptive_runtime,
-        )
-        if armed and released:
-            mark_safety(release_pending=False)
-
-        try:
-
-            q_learning_persistence.save(
-                q_learning_agent
-            )
-        
-            print(
-                "Aprendizaje Q-learning "
-                "guardado."
-            )
-        
-        except Exception as error:
-        
-            print(
-                "ADVERTENCIA AL GUARDAR "
-                "Q-LEARNING: "
-                f"{type(error).__name__}: "
-                f"{error}"
-            )
-
-        session_summary = (
-            session_manager.end_session()
-        )
-
-        q_table_snapshot = (
+        q_learning_persistence.save(
             q_learning_agent
-            .get_q_table_snapshot()
-        )
-        
-        print(
-            "Estados Q aprendidos: "
-            f"{len(q_table_snapshot)}"
-        )
-        
-        print(
-            "Epsilon actual: "
-            f"{q_learning_agent.epsilon:.4f}"
-        )
-    
-        print_session_summary(
-            session_summary
-        )
-
-        outcome_summary = (
-            interaction_outcome_tracker
-            .snapshot()
-        )
-
-        print("")
-        print("==============================")
-        print("   RESULTADOS INTERACCION")
-        print("==============================")
-
-        print(
-            "Acciones intentadas: "
-            f"{outcome_summary['action_attempts']}"
         )
 
         print(
-            "Acciones correctas: "
-            f"{outcome_summary['action_successes']}"
+            "Aprendizaje Q-learning "
+            "guardado."
         )
+
+    except Exception as error:
+        status = 3
+        print(
+            "ADVERTENCIA AL GUARDAR "
+            "Q-LEARNING: "
+            f"{type(error).__name__}: "
+            f"{error}"
+        )
+
+    try:
+        session_summary = session_manager.end_session()
+    except Exception as error:
+        print(f"Error al finalizar la sesión: {error}")
+        return 3
+
+    q_table_snapshot = (
+        q_learning_agent
+        .get_q_table_snapshot()
+    )
+
+    print(
+        "Estados Q aprendidos: "
+        f"{len(q_table_snapshot)}"
+    )
+
+    print(
+        "Epsilon actual: "
+        f"{q_learning_agent.epsilon:.4f}"
+    )
+
+    print_session_summary(
+        session_summary
+    )
+
+    outcome_summary = (
+        interaction_outcome_tracker
+        .snapshot()
+    )
+
+    print("")
+    print("==============================")
+    print("   RESULTADOS INTERACCION")
+    print("==============================")
+
+    print(
+        "Acciones intentadas: "
+        f"{outcome_summary['action_attempts']}"
+    )
+
+    print(
+        "Acciones correctas: "
+        f"{outcome_summary['action_successes']}"
+    )
+
+    print(
+        "Acciones fallidas: "
+        f"{outcome_summary['action_failures']}"
+    )
+
+    print(
+        "Tasa exito acciones: "
+        f"{outcome_summary['action_success_rate'] * 100:.2f}%"
+    )
+
+    print(
+        "Arrastres intentados: "
+        f"{outcome_summary['drag_attempts']}"
+    )
+
+    print(
+        "Arrastres correctos: "
+        f"{outcome_summary['drag_successes']}"
+    )
+
+    print(
+        "Arrastres fallidos: "
+        f"{outcome_summary['drag_failures']}"
+    )
+
+    print(
+        "Tasa exito arrastre: "
+        f"{outcome_summary['drag_success_rate'] * 100:.2f}%"
+    )
+
+    print(
+        "Muestras cursor: "
+        f"{outcome_summary['cursor_samples']}"
+    )
+
+    print(
+        "Correcciones detectadas: "
+        f"{outcome_summary['correction_events']}"
+    )
+
+    print(
+        "Tasa correcciones: "
+        f"{outcome_summary['correction_rate'] * 100:.2f}%"
+    )
+
+    print("==============================")
+    print("")
+
+    adaptive_parameters = (
+        adaptive_parameters_manager
+        .snapshot()
+    )
+
+    adaptive_weights = (
+        adaptive_channel_weights
+        .snapshot()
+    )
+
+    print("")
+    print("==============================")
+    print("      ESTADO ADAPTATIVO")
+    print("==============================")
+
+    print(
+        "Sensibilidad cabeza: "
+        f"{adaptive_parameters.head_sensitivity_factor:.2f}"
+    )
+
+    print(
+        "Sensibilidad extremidad: "
+        f"{adaptive_parameters.limb_sensitivity_factor:.2f}"
+    )
+
+    print(
+        "Peso voz: "
+        f"{adaptive_weights.voice:.2f}"
+    )
+
+    print(
+        "Peso cabeza: "
+        f"{adaptive_weights.head:.2f}"
+    )
+
+    print(
+        "Peso extremidad: "
+        f"{adaptive_weights.limb:.2f}"
+    )
+
+    print(
+        "Peso gestos: "
+        f"{adaptive_weights.gesture:.2f}"
+    )
+
+    last_reward = (
+        adaptive_runtime
+        .get_last_reward()
+    )
+
+    if last_reward is not None:
 
         print(
-            "Acciones fallidas: "
-            f"{outcome_summary['action_failures']}"
+            "Ultima recompensa RL: "
+            f"{last_reward:.3f}"
         )
+
+    persistence_error = (
+        session_manager
+        .get_last_persistence_error()
+    )
+
+    if persistence_error:
+        status = 3
 
         print(
-            "Tasa exito acciones: "
-            f"{outcome_summary['action_success_rate'] * 100:.2f}%"
+            "Advertencia persistencia: "
+            f"{persistence_error}"
         )
 
-        print(
-            "Arrastres intentados: "
-            f"{outcome_summary['drag_attempts']}"
-        )
+    print("==============================")
+    print("")
 
-        print(
-            "Arrastres correctos: "
-            f"{outcome_summary['drag_successes']}"
-        )
-
-        print(
-            "Arrastres fallidos: "
-            f"{outcome_summary['drag_failures']}"
-        )
-
-        print(
-            "Tasa exito arrastre: "
-            f"{outcome_summary['drag_success_rate'] * 100:.2f}%"
-        )
-
-        print(
-            "Muestras cursor: "
-            f"{outcome_summary['cursor_samples']}"
-        )
-
-        print(
-            "Correcciones detectadas: "
-            f"{outcome_summary['correction_events']}"
-        )
-
-        print(
-            "Tasa correcciones: "
-            f"{outcome_summary['correction_rate'] * 100:.2f}%"
-        )
-
-        print("==============================")
-        print("")
-
-        adaptive_parameters = (
-            adaptive_parameters_manager
-            .snapshot()
-        )
-
-        adaptive_weights = (
-            adaptive_channel_weights
-            .snapshot()
-        )
-
-        print("")
-        print("==============================")
-        print("      ESTADO ADAPTATIVO")
-        print("==============================")
-
-        print(
-            "Sensibilidad cabeza: "
-            f"{adaptive_parameters.head_sensitivity_factor:.2f}"
-        )
-
-        print(
-            "Sensibilidad extremidad: "
-            f"{adaptive_parameters.limb_sensitivity_factor:.2f}"
-        )
-
-        print(
-            "Peso voz: "
-            f"{adaptive_weights.voice:.2f}"
-        )
-
-        print(
-            "Peso cabeza: "
-            f"{adaptive_weights.head:.2f}"
-        )
-
-        print(
-            "Peso extremidad: "
-            f"{adaptive_weights.limb:.2f}"
-        )
-
-        print(
-            "Peso gestos: "
-            f"{adaptive_weights.gesture:.2f}"
-        )
-
-        last_reward = (
-            adaptive_runtime
-            .get_last_reward()
-        )
-
-        if last_reward is not None:
-
-            print(
-                "Ultima recompensa RL: "
-                f"{last_reward:.3f}"
-            )
-
-        adaptation_error = (
-            adaptive_runtime
-            .get_last_error()
-        )
-
-        if adaptation_error:
-
-            print(
-                "Advertencia adaptativa: "
-                f"{adaptation_error}"
-            )
-
-        persistence_error = (
-            session_manager
-            .get_last_persistence_error()
-        )
-
-        if persistence_error:
-
-            print(
-                "Advertencia persistencia: "
-                f"{persistence_error}"
-            )
-
-        print("==============================")
-        print("")
-    
-        zoom_service.close()
-    
-        overlay_service.stop()
-    
-        print("")
-        if released:
-            print("ZeroUI-AC finalizado.")
-
-    return 0 if released else 1
+    return status
 
 
 if __name__ == "__main__":
