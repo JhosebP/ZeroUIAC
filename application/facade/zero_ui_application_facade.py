@@ -76,6 +76,16 @@ class ZeroUIApplicationFacade:
                 result["last_reward"] = self._adaptive_runtime.get_last_reward()
             return result
 
+    def adaptation_safety(self):
+        if self._adaptive_runtime is None:
+            return {"enabled": False, "state": "unavailable", "provisional": None}
+        return self._adaptive_runtime.safety_status()
+
+    def set_adaptation_enabled(self, enabled):
+        if self._adaptive_runtime is None:
+            raise RuntimeError("Adaptación no disponible")
+        return self._adaptive_runtime.set_adaptation_enabled(enabled)
+
     def get_commands(self):
         return deepcopy(self._command_catalog_provider())
 

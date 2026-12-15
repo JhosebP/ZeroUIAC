@@ -16,6 +16,8 @@ class SignalWindow:
     def __init__(self, now):
         self.generation = self.sequence = self.capture = 0
         self.pending = 0
+        self.quarantined = False
+        self.gap_reason = None
         self.last_invalid = self.lost_evidence = 0
         self.last_motion = {}
         self.start = self.segment = now
@@ -35,17 +37,19 @@ class SignalWindow:
             self.paused_at = None
         self.generation += 1
         self.pending = 0
+        self.quarantined = False
+        self.gap_reason = None
         self.last_motion.clear()
         self.entries.clear()
         self.segment = now
         self.last_activity = self.dropped = None
 
     def _evict(self):
-        _, stage, seq, _, _ = self.entries.popleft()
+        _, stage, seq, _, _, _ = self.entries.popleft()
         if stage in self.RESULTS or stage == "activity":
             self.lost_evidence = seq
 
-    def record(self, now, stage, source=None):
+    def record(self, now, stage, source=None, operation=None):
         if self.paused_at is not None:
             if stage == "ignored_command":
                 self.ignored_commands += 1
@@ -62,7 +66,7 @@ class SignalWindow:
         if stage == "cursor_accepted":
             episode = now - self.last_motion.get(source, float("-inf")) >= 1.0
             self.last_motion[source] = now
-        self.entries.append((now, stage, self.sequence, source, episode))
+        self.entries.append((now, stage, self.sequence, source, episode, operation))
         self.totals[stage] += 1
 
     def timing(self, now):
@@ -83,27 +87,39 @@ class SignalWindow:
         by_source = {}
         period = Counter()
         episodes = 0
-        for _, stage, seq, source, episode in self.entries:
+        groups = {}
+        observed = set()
+        for _, stage, seq, source, episode, operation in self.entries:
             counts[stage] += 1
             if source is not None:
                 by_source.setdefault(source, Counter())[stage] += 1
             if since is None or seq > since:
                 period[stage] += 1
+                if source and stage in self.RESULTS | {"cursor_accepted"}:
+                    observed.add(source)
+                if source and stage in self.RESULTS:
+                    key = source + "/" + (operation or "command")
+                    group = groups.setdefault(key, {"attempts": 0, "failures": 0})
+                    group["attempts"] += 1
+                    group["failures"] += int(stage in ("voice_error", "action_failed"))
                 episodes += episode
         truncated = self.dropped is not None and self.dropped > cutoff
         opportunities = sum(period[k] for k in self.RESULTS)
         expired = since is not None and self.lost_evidence > since
         unsafe = (self.last_invalid > since if since is not None
                   else any(counts[k] for k in self.UNSAFE))
+        unsafe = unsafe or self.quarantined
         eligible = (self.paused_at is None and not truncated and not expired
                     and not self.pending and not unsafe and opportunities >= 5)
         attempts = counts["action_ok"] + counts["action_failed"]
         return {
             **self.timing(now),
             "signal_version": self.VERSION, "generation": self.generation,
-            "capture_id": self.capture, "sequence": self.sequence,
+            "capture_id": self.capture, "since": since, "sequence": self.sequence,
             "window_start": max(self.segment, cutoff), "window_end": now,
+            "groups": groups, "observed": tuple(sorted(observed)),
             "pending_operations": self.pending, "expired": expired,
+            "gap_reason": self.gap_reason if unsafe else None,
             "technical_gap": unsafe, "eligible": eligible,
             "opportunities": opportunities, "motor_episodes": episodes,
             "by_source": {k: dict(v) for k, v in by_source.items()},

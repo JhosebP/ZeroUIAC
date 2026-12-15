@@ -1,4 +1,6 @@
+from modules.multimodal.priority_resolver import observe_weights
 import threading
+from contextvars import ContextVar
 
 from domain.commands.system_actions import (
     SystemAction
@@ -13,6 +15,10 @@ from modules.voice.voice_commands import SYSTEM_CONTROL_COMMANDS
 
 #3ra capa de abstracción para los eventos de interacción del usuario.
 #Agrupa y coordina eventos multimodales para su ejecución.
+
+# Isolate simultaneous and nested flushes. Never retain event payloads in the journal.
+_admission = ContextVar("multimodal_admission", default=None)
+
 
 class MultimodalCoordinator:
     """
@@ -170,10 +176,23 @@ class MultimodalCoordinator:
 
     def _observe(self, stage, event=None):
         if self.session_manager is not None:
+            token = (self.session_manager.evidence_token()
+                     if hasattr(type(self.session_manager), "evidence_token") else None)
             try:
-                self.session_manager.observe(stage, event.source.value if event else None)
+                action = event.action if event else None
+                self.session_manager.observe(stage, event.source.value if event else None,
+                                             action.value if isinstance(action, SystemAction) else None)
+                admitted = _admission.get()
+                if (admitted is not None and admitted[0] is event
+                        and stage in ("action_ok", "action_failed", "overlay_applied",
+                                      "zoom_applied", "cursor_accepted")):
+                    _, ticket, revision, weight = admitted
+                    self.session_manager.parameter_used(
+                        ticket, event.source.value, weight, event=event,
+                        stage=stage, revision=revision)
             except Exception:
-                pass  # Observation cannot block the command path.
+                if hasattr(type(self.session_manager), "fail_evidence"):
+                    self.session_manager.fail_evidence(token, "observation_failed")
 
     def _finish_tickets(self, tickets):
         for ticket in tickets:
@@ -366,6 +385,8 @@ class MultimodalCoordinator:
 
             self._active_flush_threads.append(thread_id)
 
+        token = None
+        phase = "batch_failed"
         try:
             controls = [event for event in events if self._is_system_control(event)]
             for event in controls:
@@ -382,11 +403,32 @@ class MultimodalCoordinator:
                     continue
                 with self.system_mode_manager.processing(
                     event.timestamp, generations.get(id(event), batch_generation),
+                    motion=event.event_type == EventType.CURSOR_MOVE,
+                    revision=event.payload.get("adaptive_revision") if event.event_type == EventType.CURSOR_MOVE else None,
                 ) as active:
                     if active and self._enabled(event):
                         self._observe("detected_" + event.source.value, event)
                         admitted.append(event)
-            resolved_events = self.fusion_engine.process_events(admitted) if admitted else []
+                        if tickets and token is None:
+                            current = self.session_manager.evidence_token()
+                            if current in tickets:
+                                token = current
+            settings_revision = self.system_mode_manager.settings_revision
+            phase = "fusion_failed"
+            originals = {id(event): event for event in admitted}
+            candidates = {}
+
+            def scored(candidate, value):
+                if token is None:
+                    return
+                if candidate is None:
+                    self.session_manager.fail_evidence(token, "neutral_fallback")
+                else:
+                    candidates[id(candidate)] = (candidate, value)
+
+            with observe_weights(scored):
+                resolved_events = self.fusion_engine.process_events(admitted) if admitted else []
+            phase = "partial_batch"
 
             selected_ids = {id(event) for event in resolved_events}
             for event in admitted:
@@ -403,24 +445,53 @@ class MultimodalCoordinator:
 
                 with self.system_mode_manager.processing(
                     event.timestamp, generations.get(id(event), batch_generation),
+                    motion=event.event_type == EventType.CURSOR_MOVE,
+                    revision=event.payload.get("adaptive_revision") if event.event_type == EventType.CURSOR_MOVE else None,
                 ) as active:
                     if not active or not self._enabled(event):
+                        continue
+                    # An expired weight may have chosen the winner while fusion ran.
+                    # Never suppress an already selected physical release.
+                    if (settings_revision != self.system_mode_manager.settings_revision
+                            and event.action != SystemAction.STOP_DRAG):
+                        self._observe("discarded", event)
                         continue
                     if event.event_type == EventType.ACTION:
                         self._observe("requested_action", event)
                     elif event.event_type == EventType.CURSOR_MOVE:
                         self._observe("requested_cursor", event)
+                    failures = self.session_manager.failed_actions() if token is not None else None
+                    # A loser or a synthesized event cannot lend its score to a winner.
+                    original = originals.pop(id(event), None) is event
+                    if token is not None and not original:
+                        # A derived movement may copy a factor in its payload.
+                        # Its technical result still counts, its provenance does not.
+                        self.session_manager.fail_evidence(token, "unverified_operation")
+                    candidate, weight = candidates.pop(id(event), (None, None))
+                    admission = _admission.set(
+                        (event, token, settings_revision, weight if candidate is event else None)
+                        if original and token is not None else None)
                     try:
                         self._execute_event(event)
                     except Exception as error:
                         if event.action in (SystemAction.DRAW, SystemAction.ERASE,
                                             SystemAction.ERASER_ON, SystemAction.ERASER_OFF):
                             self._observe("overlay_failed", event)
+                        elif token is not None and self.session_manager.failed_actions() == failures:
+                            # A reported executor failure already has a technical result.
+                            self.session_manager.fail_evidence(token, "partial_batch")
                         print(
                             "ERROR MULTIMODAL: "
                             f"{type(error).__name__}: {error}"
                         )
                         self._show_error_feedback("No se pudo ejecutar la acción")
+                    finally:
+                        _admission.reset(admission)
+        except BaseException:
+            # Tickets remain pending until the gap is visible to snapshots.
+            for ticket in set(tickets):
+                self.session_manager.fail_evidence(ticket, phase)
+            raise
         finally:
             self._finish_tickets(tickets)
             # Includes fusion, execution, outcomes and feedback failures.

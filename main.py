@@ -77,6 +77,7 @@ from modules.adaptation.adaptive_action_applier import (
     AdaptiveActionApplier
 )
 
+from modules.adaptation.adaptive_safety import automatic_review
 from modules.adaptation.adaptive_runtime_controller import (
     AdaptiveRuntimeController
 )
@@ -601,6 +602,7 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
             min_user_events=5,
             on_adaptation=print_adaptation_summary,
             checkpoint=checkpoint,
+            review=automatic_review,
         )
     )
 
@@ -747,7 +749,9 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
         adaptive_runtime.start()
     )
 
-    if adaptive_started:
+    if adaptive_started and not adaptive_runtime.safety_status()["policy_configured"]:
+        print("Adaptación en espera de política de seguridad. Interacción ordinaria disponible.")
+    elif adaptive_started:
 
         print(
             "Adaptacion inteligente: "
@@ -792,6 +796,9 @@ def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_m
     status = 0
     try:
 
+        safety = adaptive_runtime.safety_status()
+        if safety["blocked"] or safety["provisional"] is not None:
+            raise RuntimeError("Guardado omitido por restauración adaptativa pendiente")
         q_learning_persistence.save(
             q_learning_agent
         )

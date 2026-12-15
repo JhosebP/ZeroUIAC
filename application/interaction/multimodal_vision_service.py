@@ -1,3 +1,5 @@
+import math
+from contextlib import nullcontext
 from contextlib import ExitStack
 from domain.models.individual_profile import Channel
 import time
@@ -200,8 +202,11 @@ class MultimodalVisionService:
             is None
         ):
     
+            state = getattr(self, "system_mode_manager", None)
+            if state is not None:
+                state.factor_failure()
             return 1.0
-    
+
         try:
         
             snapshot = (
@@ -214,12 +219,15 @@ class MultimodalVisionService:
                 .head_sensitivity_factor
             )
     
-            if factor <= 0.0:
-                return 1.0
+            if not math.isfinite(factor) or factor <= 0.0:
+                raise ValueError("Invalid factor")
     
             return factor
     
         except Exception:
+            state = getattr(self, "system_mode_manager", None)
+            if state is not None:
+                state.factor_failure()
         
             # El módulo adaptativo nunca debe
             # bloquear el control principal.
@@ -241,7 +249,9 @@ class MultimodalVisionService:
             self.adaptive_parameters_manager
             is None
         ):
-
+            state = getattr(self, "system_mode_manager", None)
+            if state is not None:
+                state.factor_failure()
             return 1.0
 
         try:
@@ -256,12 +266,15 @@ class MultimodalVisionService:
                 .limb_sensitivity_factor
             )
 
-            if factor <= 0.0:
-                return 1.0
+            if not math.isfinite(factor) or factor <= 0.0:
+                raise ValueError("Invalid factor")
 
             return factor
 
         except Exception:
+            state = getattr(self, "system_mode_manager", None)
+            if state is not None:
+                state.factor_failure()
 
             return 1.0
 
@@ -393,43 +406,52 @@ class MultimodalVisionService:
 
             return
 
-        head_sensitivity_factor = (
-            self._get_head_sensitivity_factor()
-        )
+        # Tracking stays outside the barrier. Read the factor and publish together.
+        with (state.processing() if state is not None else nullcontext(True)) as active:
+            if not active:
+                return
+            revision = state.settings_revision if state is not None else None
+            head_sensitivity_factor = (
+                self._get_head_sensitivity_factor()
+            )
         
-        dx, dy = (
-            self.head_mapper
-            .calculate(
-                pose["yaw"],
-                pose["pitch"],
-                self.profile.neutral_yaw,
-                self.profile.neutral_pitch,
-                sensitivity_factor=(
-                    head_sensitivity_factor
+            dx, dy = (
+                self.head_mapper
+                .calculate(
+                    pose["yaw"],
+                    pose["pitch"],
+                    self.profile.neutral_yaw,
+                    self.profile.neutral_pitch,
+                    sensitivity_factor=(
+                        head_sensitivity_factor
+                    )
                 )
             )
-        )
 
-        if dx == 0 and dy == 0:
-            return
+            if dx == 0 and dy == 0:
+                return
 
-        event = InteractionEvent(
-            source=EventSource.HEAD,
-            event_type=(
-                EventType.CURSOR_MOVE
-            ),
-            payload={
-                "mode": "relative",
-                "dx": dx,
-                "dy": dy
-            },
-            confidence=1.0,
-            conflict_key="cursor"
-        )
+            if state is not None and revision != state.settings_revision:
+                return
+            event = InteractionEvent(
+                source=EventSource.HEAD,
+                event_type=(
+                    EventType.CURSOR_MOVE
+                ),
+                payload={
+                    "adaptive_revision": revision,
+                    "adaptive_factor": head_sensitivity_factor,
+                    "mode": "relative",
+                    "dx": dx,
+                    "dy": dy
+                },
+                confidence=1.0,
+                conflict_key="cursor"
+            )
 
-        self.event_bus.publish(
-            event
-        )
+            self.event_bus.publish(
+                event
+            )
 
     def _publish_head_zoom(
         self,
@@ -661,98 +683,107 @@ class MultimodalVisionService:
                 * self.smoothed_hand_y
             )
 
-        limb_sensitivity_factor = (
-            self._get_limb_sensitivity_factor()
-        )
+        # Tracking stays outside the barrier. Read the factor and publish together.
+        with (state.processing() if state is not None else nullcontext(True)) as active:
+            if not active:
+                return
+            revision = state.settings_revision if state is not None else None
+            limb_sensitivity_factor = (
+                self._get_limb_sensitivity_factor()
+            )
         
-        cursor_x, cursor_y = (
-            self.limb_mapper.calculate(
-                self.smoothed_hand_x,
-                self.smoothed_hand_y,
-                screen_width,
-                screen_height,
-                sensitivity_factor=(
-                    limb_sensitivity_factor
+            cursor_x, cursor_y = (
+                self.limb_mapper.calculate(
+                    self.smoothed_hand_x,
+                    self.smoothed_hand_y,
+                    screen_width,
+                    screen_height,
+                    sensitivity_factor=(
+                        limb_sensitivity_factor
+                    )
                 )
             )
-        )
 
-        cursor_x = (
-            cursor_x
-            + screen_left
-        )
-        
-        cursor_y = (
-            cursor_y
-            + screen_top
-        )
-
-        current_position = (
-            cursor_x,
-            cursor_y
-        )
-
-        if (
-            self.last_limb_position
-            is not None
-        ):
-
-            previous_x, previous_y = (
-                self.last_limb_position
-            )
-
-            delta_x = abs(
+            cursor_x = (
                 cursor_x
-                - previous_x
+                + screen_left
             )
 
-            delta_y = abs(
+            cursor_y = (
                 cursor_y
-                - previous_y
+                + screen_top
+            )
+
+            current_position = (
+                cursor_x,
+                cursor_y
             )
 
             if (
-                delta_x
-                < self.limb_min_step
-                and delta_y
-                < self.limb_min_step
+                self.last_limb_position
+                is not None
             ):
 
+                previous_x, previous_y = (
+                    self.last_limb_position
+                )
+
+                delta_x = abs(
+                    cursor_x
+                    - previous_x
+                )
+
+                delta_y = abs(
+                    cursor_y
+                    - previous_y
+                )
+
+                if (
+                    delta_x
+                    < self.limb_min_step
+                    and delta_y
+                    < self.limb_min_step
+                ):
+
+                    return
+
+            if (
+                current_position
+                == self.last_limb_position
+            ):
                 return
 
-        if (
-            current_position
-            == self.last_limb_position
-        ):
-            return
+            self.last_limb_position = (
+                current_position
+            )
 
-        self.last_limb_position = (
-            current_position
-        )
+            confidence = (
+                selected_hand[
+                    "score"
+                ]
+            )
 
-        confidence = (
-            selected_hand[
-                "score"
-            ]
-        )
+            if state is not None and revision != state.settings_revision:
+                return
+            event = InteractionEvent(
+                source=EventSource.LIMB,
+                event_type=(
+                    EventType.CURSOR_MOVE
+                ),
+                payload={
+                    "adaptive_revision": revision,
+                    "adaptive_factor": limb_sensitivity_factor,
+                    "mode": "absolute",
+                    "x": cursor_x,
+                    "y": cursor_y
+                },
+                confidence=confidence,
+                conflict_key="cursor"
+            )
 
-        event = InteractionEvent(
-            source=EventSource.LIMB,
-            event_type=(
-                EventType.CURSOR_MOVE
-            ),
-            payload={
-                "mode": "absolute",
-                "x": cursor_x,
-                "y": cursor_y
-            },
-            confidence=confidence,
-            conflict_key="cursor"
-        )
-
-        self.event_bus.publish(
-            event
-        )
+            self.event_bus.publish(
+                event
+            )
 
     def _calibrate_neutral(self):
 

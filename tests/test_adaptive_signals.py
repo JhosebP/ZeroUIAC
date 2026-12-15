@@ -55,8 +55,12 @@ class Replay:
         self.runtime = AdaptiveRuntimeController(
             self.session, AdaptiveActionApplier(AdaptiveParametersManager(), AdaptiveChannelWeights()),
             clock=self.clock, min_user_events=5, system_mode_manager=self.mode,
+            review=lambda before, after: "acceptable",
+            available=lambda: (*channels, "gesture"),
             interaction_outcome_tracker=self.tracker,
         )
+        self.coordinator.fusion_engine.priority_resolver.channel_weights = (
+            self.runtime.action_applier.channel_weights)
         self.runtime.q_agent.choose_action = Mock(return_value=AdaptiveAction.NO_CHANGE)
         self.runtime.step()
 

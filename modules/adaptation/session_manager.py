@@ -24,11 +24,16 @@ from modules.adaptation.fatigue_estimator import (
 class _RewardPeriod:
     """Sequential observations local to one provisional adjustment."""
 
-    def __init__(self, transition_id, clock):
+    def __init__(self, transition_id, clock, required, revision):
+        self.identity = uuid4().hex
+        self.revision = revision
+        self.integrity = 0
+        self.required = required
         self.transition_id = transition_id
         self.metrics = SessionMetrics(clock)
         self.cursor = InteractionOutcomeTracker()
         self.valid = True
+        self.used = {}
 
     def record(self, event):
         # A producer can have captured its event before waiting for admission.
@@ -46,7 +51,9 @@ class _RewardPeriod:
     def snapshot(self):
         metrics = self.metrics.snapshot()
         return {
-            "id": self.transition_id,
+            "id": self.transition_id, "used": dict(self.used),
+            "identity": self.identity, "integrity": self.integrity,
+            "revision": self.revision,
             "interval_samples": metrics["action_interval_samples"],
             "interval": metrics["average_action_interval_seconds"],
             "switches": metrics["user_channel_switches"],
@@ -149,6 +156,7 @@ class SessionManager:
             if self._tracker is not None:
                 self._tracker.reset()
             self._signals = SignalWindow(self._metrics.started_at)
+            self._result_offset = (0, 0)
             self._active = True
 
             self._last_persistence_error = (
@@ -159,7 +167,7 @@ class SessionManager:
                 self._session_id
             )
 
-    def begin_reward_period(self, transition_id, baseline):
+    def begin_reward_period(self, transition_id, baseline, *, required=None, revision=None):
         # Called after apply, under the same admission barrier as the coordinator.
         with self._lock:
             evidence = baseline["evidence"]
@@ -168,38 +176,137 @@ class SessionManager:
                     or self._signals.sequence != evidence["sequence"]
                     or self._signals.pending):
                 return None
-            self._period = _RewardPeriod(transition_id, self._clock)
+            self._period = _RewardPeriod(transition_id, self._clock, required, revision)
             start = self._period.metrics.started_at
             return start, self._signals.timing(start)["active_seconds"]
+
+    def seal_reward_period(self, snapshot, transition_id, revision, expires):
+        """Atomically retire the exact cut that was evaluated, or reject it.
+
+        Admission and controller locks remain held by the caller. Only the clock
+        and local fields are read here. Reward and Q-table work stay outside.
+        """
+        with self._lock:
+            now = self._clock()
+            period = self._period
+            cut = snapshot["reward_period"]
+            view = snapshot["evidence"]
+            signals = self._signals
+            if (now > expires or not self._active or self._session_id != snapshot["session_id"]
+                    or period is None or not period.valid
+                    or period.identity != cut["identity"]
+                    or period.transition_id != transition_id or cut["id"] != transition_id
+                    or period.integrity != cut["integrity"]
+                    or period.revision != revision or cut["revision"] != revision
+                    or signals.generation != view["generation"]
+                    or signals.sequence != view["sequence"]
+                    or signals.pending or signals.quarantined or signals.paused_at is not None
+                    or not view["eligible"] or view["technical_gap"]):
+                return False
+            # Linearization point. Old tickets cannot address a later period.
+            self._period = None
+            return True
 
     def end_reward_period(self):
         with self._lock:
             self._period = None
 
-    def observe(self, stage, source=None):
+    def observe(self, stage, source=None, operation=None):
         with self._lock:
             if self._active:
-                self._signals.record(self._clock(), stage, source)
+                self._signals.record(self._clock(), stage, source, operation)
+
+    def evidence_token(self):
+        with self._lock:
+            if self._active:
+                return self._signals, self._signals.generation, self._period
+
+    def invalidate_evidence(self, token, reason):
+        with self._lock:
+            if token is not None and token == self.evidence_token():
+                self._signals.record(self._clock(), "measurement_failed")
+                self._signals.gap_reason = reason
+
+    def fail_evidence(self, token, reason):
+        # Independent of observe(). Even a broken clock/recorder cannot
+        # turn a missing result into usable evidence in this segment.
+        with self._lock:
+            if token is None or token != self.evidence_token():
+                return
+            try:
+                if self._period is not None:
+                    self._period.integrity += 1
+                sequence = self._signals.sequence
+                self.invalidate_evidence(token, reason)
+                if (token == self.evidence_token()
+                        and self._signals.last_invalid <= sequence):
+                    self._signals.quarantined = True
+                    self._signals.gap_reason = "invalidation_unconfirmed"
+            except Exception:
+                self._signals.quarantined = True
+                self._signals.gap_reason = "invalidation_failed"
+
+    def parameter_used(self, token, key, value, *, event=None, stage=None, revision=None):
+        """Credit only the admitted event at its technical outcome, including failure."""
+        with self._lock:
+            if token is None or token != self.evidence_token():
+                return
+            period = self._period
+            if period is None or period.required is None:
+                return
+            required, expected = period.required
+            if event is None or event.source.value != key:
+                return
+            if required == key + "_sensitivity_factor" and stage == "cursor_accepted":
+                value = event.payload.get("adaptive_factor")
+                revision = event.payload.get("adaptive_revision")
+            elif required != key or stage not in (
+                    "action_ok", "action_failed", "overlay_applied", "zoom_applied", "cursor_accepted"):
+                return
+            period.integrity += 1
+            if revision != period.revision or value != expected:
+                self.fail_evidence(token, "consumption_unverified")
+                return
+            period.used[required] = value
+
+    def failed_actions(self):
+        with self._lock:
+            return self._signals.totals["action_failed"]
 
     def begin_batch_event(self):
         with self._lock:
             if self._active:
+                if self._period is not None:
+                    self._period.integrity += 1
                 self._signals.pending += 1
-                return self._signals, self._signals.generation
+                return self.evidence_token()
 
     def finish_batch_event(self, token):
         with self._lock:
-            if token == (self._signals, self._signals.generation):
+            if token[:2] == (self._signals, self._signals.generation):
                 self._signals.pending -= 1
 
     def observe_mode(self, paused):
         with self._lock:
             if self._active:
                 self._period = None
+                previous = self._signals.generation
                 self._signals.transition(self._clock(), paused)
+                if not paused and previous != self._signals.generation and self._tracker is not None:
+                    # An old missing measurement remains missing in the historical
+                    # totals. Compare only changes since admission reopened.
+                    self._signals.quarantined = True
+                    self._result_offset = self._result_difference(
+                        self._tracker.snapshot(), self._signals.totals)
+                    self._signals.quarantined = False
                 self._metrics.break_sequence()
                 if paused and self._tracker is not None:
                     self._tracker.break_sequence()
+
+    @staticmethod
+    def _result_difference(outcomes, totals):
+        return (outcomes["action_successes"] - totals.get("action_ok", 0),
+                outcomes["action_failures"] - totals.get("action_failed", 0))
 
     def signal_snapshot(self):
         with self._lock:
@@ -227,6 +334,10 @@ class SessionManager:
                 snapshot["evidence"] = view
                 if self._period is not None:
                     snapshot["reward_period"] = self._period.snapshot()
+                    required = self._period.required
+                    if required and self._period.used.get(required[0]) != required[1]:
+                        view.update(eligible=False, technical_gap=True,
+                                    gap_reason=view["gap_reason"] or "consumption_unverified")
                     if not self._period.valid:
                         view["eligible"] = False
                         view["technical_gap"] = True
@@ -242,8 +353,7 @@ class SessionManager:
                             view["pending_operations"] += 1
                             view["eligible"] = False
                         totals = view["totals"]
-                        if (outcomes["action_successes"] != totals.get("action_ok", 0)
-                                or outcomes["action_failures"] != totals.get("action_failed", 0)):
+                        if self._result_difference(outcomes, totals) != self._result_offset:
                             view["technical_gap"] = True
                             view["eligible"] = False
                 else:

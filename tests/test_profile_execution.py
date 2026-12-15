@@ -71,6 +71,7 @@ def env(tmp_path, monkeypatch):
     runtime = main.AdaptiveRuntimeController
 
     def compose(**kwargs):
+        # Keep the production policy and availability logic in the engine.
         current = runtime(**kwargs)
         result.runs.append(current)
         return current
@@ -82,14 +83,42 @@ def env(tmp_path, monkeypatch):
     vision.cv2.VideoCapture.assert_not_called()
 
 
-def events(runtime):
-    for _ in range(6):
-        # Simulate a completed discrete command, not a frame of continuous motion.
-        runtime.interaction_outcome_tracker.record_action_result(SystemAction.COPY, True)
-        runtime.session_manager.observe("action_ok", "voice")
-        runtime.session_manager.record_event(InteractionEvent(
-            EventSource.VOICE, EventType.ACTION, SystemAction.COPY,
-        ))
+def events(runtime, failures=0):
+    # The device-free engine fixture supplies technical results, but uses the
+    # real scorer and ties each reported use to the selected event.
+    from modules.multimodal.priority_resolver import PriorityResolver, observe_weights
+
+    session = runtime.session_manager
+    applier = runtime.action_applier
+    resolver = PriorityResolver(applier.channel_weights)
+    revision = runtime.system_mode_manager.settings_revision
+    channels = session.signal_snapshot()["channels"]
+
+    def result(event, stage):
+        scores = {}
+        with observe_weights(lambda candidate, weight: scores.update({id(candidate): weight})):
+            assert resolver.resolve([event])[0] is event
+        source = event.source.value
+        session.observe(stage, source, event.action.value if event.action else None)
+        session.parameter_used(session.evidence_token(), source, scores[id(event)],
+                               event=event, stage=stage, revision=revision)
+        if event.action:
+            session.record_event(event)
+
+    for source in ("head", "limb"):
+        if source in channels:
+            factor = getattr(applier.parameters_manager.snapshot(), source + "_sensitivity_factor")
+            result(InteractionEvent(EventSource(source), EventType.CURSOR_MOVE,
+                                    payload={"adaptive_factor": factor, "adaptive_revision": revision}),
+                   "cursor_accepted")
+    for i in range(6):
+        if "limb" in channels:
+            result(InteractionEvent(EventSource.GESTURE, EventType.ACTION, SystemAction.DRAW),
+                   "overlay_applied")
+        ok = i >= failures
+        runtime.interaction_outcome_tracker.record_action_result(SystemAction.COPY, ok)
+        result(InteractionEvent(EventSource.VOICE, EventType.ACTION, SystemAction.COPY),
+               "action_ok" if ok else "action_failed")
 
 
 def train(runtime, action):
@@ -221,7 +250,7 @@ def test_voice_only_and_explicit_history(env, monkeypatch):
 
 
 def test_incomplete_action_is_not_committed(env):
-    key = select(env.service)
+    key = select(env.service, ("voice", "limb"))
 
     def pending(v, r):
         r.q_agent.choose_action = Mock(return_value=Action.INCREASE_LIMB_WEIGHT)
@@ -344,7 +373,7 @@ def test_calibration_conflict(env):
 
 
 def test_nonterminal_checkpoint_survives_suspension(env):
-    key = select(env.service)
+    key = select(env.service, ("voice", "limb"))
 
     def sequence(v, r):
         r.q_agent.choose_action = Mock(side_effect=[

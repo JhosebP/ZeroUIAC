@@ -13,6 +13,11 @@ class SystemModeManager:
     def __init__(self, clock=None, *, release_held_actions=None, on_transition=None):
         self._on_transition = on_transition
         self._before_activation = None
+        self._before_input = None
+        self._depth = 0
+        self._motion_after = float("-inf")
+        self._settings_revision = 0
+        self._factor_failure = None
         self._lock = threading.RLock()
         self._clock = clock or time.monotonic
         self._suspended = False
@@ -35,6 +40,7 @@ class SystemModeManager:
         with self._lock:
             if not self._suspended:
                 self._suspended = True
+                self._settings_revision += 1
                 self._generation += 1
                 self._accept_after = self._clock()
                 self._release_pending = self._release_held_actions is not None
@@ -63,6 +69,29 @@ class SystemModeManager:
     def release_pending(self):
         with self._lock:
             return self._release_pending
+
+    def set_before_input(self, callback):
+        with self._lock:
+            self._before_input = callback
+
+    @property
+    def settings_revision(self):
+        with self._lock:
+            return self._settings_revision
+
+    def set_factor_failure(self, callback):
+        with self._lock:
+            self._factor_failure = callback
+
+    def factor_failure(self):
+        with self._lock:
+            if self._factor_failure:
+                self._factor_failure()
+
+    def invalidate_motion(self):
+        with self._lock:
+            self._settings_revision += 1
+            self._motion_after = self._clock()
 
     def set_before_activation(self, callback):
         with self._lock:
@@ -98,12 +127,26 @@ class SystemModeManager:
             return self._generation
 
     @contextmanager
-    def processing(self, timestamp=None, generation=None, *, finalizing=False):
+    def processing(self, timestamp=None, generation=None, *, finalizing=False, motion=False, revision=None):
         # Callers hold this barrier through execution and metric recording.
         # A timestamp rejects events queued before the latest transition.
         with self._lock:
-            yield (
-                not self._suspended and (finalizing or not self._closing)
-                and (timestamp is None or timestamp >= self._accept_after)
-                and (generation is None or generation == self._generation)
-            )
+            if (not self._depth and not self._closing and not self._suspended
+                    and not finalizing and self._before_input is not None):
+                try:
+                    self._before_input()
+                except Exception as error:
+                    # Failed restoration must not leave ordinary input admitted.
+                    self.suspend()
+                    raise UnsafeSystemStateError("Restauración adaptativa sin confirmar") from error
+            self._depth += 1
+            try:
+                yield (
+                    not self._suspended and (finalizing or not self._closing)
+                    and (timestamp is None or timestamp >= self._accept_after)
+                    and (not motion or revision is None or revision == self._settings_revision)
+                    and (not motion or timestamp is None or timestamp >= self._motion_after)
+                    and (generation is None or generation == self._generation)
+                )
+            finally:
+                self._depth -= 1

@@ -1,7 +1,20 @@
-from domain.events.event_types import (
-    EventSource,
-    EventType
-)
+from contextlib import contextmanager
+from contextvars import ContextVar
+from math import isfinite
+
+from domain.events.event_types import EventSource, EventType
+
+_weight_observer = ContextVar("weight_observer", default=None)
+
+
+@contextmanager
+def observe_weights(callback):
+    token = _weight_observer.set(callback)
+    try:
+        yield
+    finally:
+        _weight_observer.reset(token)
+
 
 #4ta capa de abstracción para los eventos de interacción del usuario.
 #evalúa eventos de interacción y resuelve prioridades para la fusión multimodal.
@@ -72,6 +85,9 @@ class PriorityResolver:
             return 1.0
 
         if self.channel_weights is None:
+            observer = _weight_observer.get()
+            if observer is not None:
+                observer(None, None)
             return 1.0
 
         try:
@@ -81,13 +97,16 @@ class PriorityResolver:
                 .get_weight(source)
             )
 
-            if weight <= 0.0:
-                return 1.0
+            if not isfinite(weight) or weight <= 0.0:
+                raise ValueError("Invalid weight")
 
             return weight
 
         except Exception:
 
+            observer = _weight_observer.get()
+            if observer is not None:
+                observer(None, None)
             # Una falla adaptativa nunca
             # debe detener la fusión.
             return 1.0
@@ -132,6 +151,10 @@ class PriorityResolver:
             * weight
         )
 
+        observer = _weight_observer.get()
+        if (observer is not None and self.channel_weights is not None
+                and event.event_type in (EventType.ACTION, EventType.CURSOR_MOVE)):
+            observer(event, weight)
         return min(
             effective_priority,
             self.MAX_ADAPTIVE_SOURCE_SCORE

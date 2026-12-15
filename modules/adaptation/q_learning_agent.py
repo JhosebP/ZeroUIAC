@@ -241,9 +241,18 @@ class QLearningAgent:
                 value
             )
 
+    def _allowed(self, allowed):
+        if allowed is None:
+            return self.actions
+        subset = frozenset(allowed)
+        if not subset or any(not isinstance(a, AdaptiveAction) for a in subset):
+            raise ValueError("Máscara adaptativa inválida.")
+        return tuple(a for a in self.actions if a in subset)
+
     def choose_action(
         self,
         state,
+        *, allowed=None,
     ):
         """
         Selección epsilon-greedy.
@@ -268,6 +277,7 @@ class QLearningAgent:
                 state_key
             )
 
+            candidates = self._allowed(allowed)
             if (
                 self._random.random()
                 < self.epsilon
@@ -275,7 +285,7 @@ class QLearningAgent:
 
                 return (
                     self._random.choice(
-                        self.actions
+                        candidates
                     )
                 )
 
@@ -285,16 +295,8 @@ class QLearningAgent:
                 ]
             )
 
-            best_value = max(
-                values.values()
-            )
-
-            best_actions = [
-                action
-                for action, value
-                in values.items()
-                if value == best_value
-            ]
+            best_value = max(values[a] for a in candidates)
+            best_actions = [a for a in candidates if values[a] == best_value]
             
             # Durante explotación, un empate
             # favorece la opción más segura.
@@ -323,6 +325,7 @@ class QLearningAgent:
         reward,
         next_state,
         terminal=False,
+        *, next_allowed=None,
     ):
         """
         Aplica la ecuación clásica:
@@ -382,11 +385,8 @@ class QLearningAgent:
 
             else:
 
-                future_q = max(
-                    self._q_table[
-                        next_state_key
-                    ].values()
-                )
+                future_q = max(self._q_table[next_state_key][a]
+                               for a in self._allowed(next_allowed))
 
             target = (
                 reward

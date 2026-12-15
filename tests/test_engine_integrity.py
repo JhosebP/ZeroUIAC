@@ -33,7 +33,7 @@ def marker(env):
     "update", "decay_exploration", "confirm", "choose_action", "apply",
 ])
 def test_failure_boundaries(env, point):
-    key = select(env.service)
+    key = select(env.service, ("voice", "head", "limb"))
 
     def exercise(v, r):
         # First confirm a nonempty generation. Then leave a weight adjustment pending.

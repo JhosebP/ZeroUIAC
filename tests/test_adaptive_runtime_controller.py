@@ -75,6 +75,7 @@ def create_snapshot(
 
     return {
         "session_id": "test",
+        "channels": ("head", "limb", "voice"),
 
         "metrics": {
 
@@ -164,6 +165,8 @@ def create_controller(
 
     controller = (
         AdaptiveRuntimeController(
+            review=lambda before, after: "acceptable",
+            available=lambda: ("head", "limb", "voice", "gesture"),
             session_manager=manager,
             action_applier=applier,
             q_agent=agent,
@@ -596,6 +599,8 @@ def test_invalid_adaptation_interval_is_rejected():
     ):
 
         AdaptiveRuntimeController(
+            review=lambda before, after: "acceptable",
+            available=lambda: ("head", "limb", "voice", "gesture"),
             session_manager=manager,
             action_applier=applier,
             adaptation_interval_seconds=-1,
@@ -635,6 +640,8 @@ def test_action_failure_reduces_window_reward():
 
     controller = (
         AdaptiveRuntimeController(
+            review=lambda before, after: "acceptable",
+            available=lambda: ("head", "limb", "voice", "gesture"),
             session_manager=manager,
             action_applier=applier,
             q_agent=agent,
@@ -710,6 +717,8 @@ def test_cursor_corrections_reduce_reward():
 
     controller = (
         AdaptiveRuntimeController(
+            review=lambda before, after: "acceptable",
+            available=lambda: ("head", "limb", "voice", "gesture"),
             session_manager=manager,
             action_applier=applier,
             q_agent=agent,
@@ -781,6 +790,8 @@ def window_runtime():
         channel_weights=AdaptiveChannelWeights(),
     ))
     controller = AdaptiveRuntimeController(
+        review=lambda before, after: "acceptable",
+        available=lambda: ("head", "limb", "voice", "gesture"),
         session_manager=manager,
         action_applier=applier,
         q_agent=agent,
@@ -921,6 +932,8 @@ def create_observed_runtime(callback, system_mode_manager=None):
     tracker = InteractionOutcomeTracker()
     agent = QLearningAgent(seed=1)
     controller = AdaptiveRuntimeController(
+        review=lambda before, after: "acceptable",
+        available=lambda: ("head", "limb", "voice", "gesture"),
         session_manager=manager,
         action_applier=AdaptiveActionApplier(parameters, weights),
         q_agent=agent,
@@ -1018,7 +1031,7 @@ def test_no_change_is_notified_with_unchanged_snapshots():
     assert result.weights_before == result.weights_after
 
 
-def test_action_at_limit_notifies_no_actual_change():
+def test_action_at_limit_is_masked_before_selection():
     notifications = []
     controller, manager, clock, agent, parameters, *_ = create_observed_runtime(notifications.append)
     for _ in range(20):
@@ -1033,7 +1046,7 @@ def test_action_at_limit_notifies_no_actual_change():
     )
     result = controller.step()
     assert notifications == [result]
-    assert result.action == AdaptiveAction.INCREASE_HEAD_SENSITIVITY
+    assert result.action == AdaptiveAction.NO_CHANGE
     assert result.changed is False
     assert result.parameters_before.head_sensitivity_factor == 1.4
     assert result.parameters_after == result.parameters_before
