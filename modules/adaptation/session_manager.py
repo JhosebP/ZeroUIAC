@@ -1,4 +1,9 @@
+import math
 import threading
+import time
+
+from modules.adaptation.signal_window import SignalWindow
+from modules.adaptation.interaction_outcome_tracker import InteractionOutcomeTracker
 
 from datetime import (
     datetime,
@@ -16,6 +21,41 @@ from modules.adaptation.fatigue_estimator import (
 )
 
 
+class _RewardPeriod:
+    """Sequential observations local to one provisional adjustment."""
+
+    def __init__(self, transition_id, clock):
+        self.transition_id = transition_id
+        self.metrics = SessionMetrics(clock)
+        self.cursor = InteractionOutcomeTracker()
+        self.valid = True
+
+    def record(self, event):
+        # A producer can have captured its event before waiting for admission.
+        try:
+            timestamp = float(event.timestamp)
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            self.valid = False
+            return
+        if not math.isfinite(timestamp) or timestamp < self.metrics.started_at:
+            self.valid = False
+            return
+        self.metrics.record_event(event)
+        self.cursor.record_cursor_event(event)
+
+    def snapshot(self):
+        metrics = self.metrics.snapshot()
+        return {
+            "id": self.transition_id,
+            "interval_samples": metrics["action_interval_samples"],
+            "interval": metrics["average_action_interval_seconds"],
+            "switches": metrics["user_channel_switches"],
+            "vectors": self.cursor.cursor_samples,
+            "corrections": self.cursor.correction_events,
+            "correction_rate": self.cursor.get_correction_rate(),
+        }
+
+
 class SessionManager:
     """
     Gestiona el ciclo de vida de una
@@ -28,13 +68,18 @@ class SessionManager:
     def __init__(
         self,
         persistence=None,
-        fatigue_estimator=None
+        fatigue_estimator=None, *, clock=None, outcome_tracker=None, channels=None
     ):
 
         self._lock = (
             threading.RLock()
         )
 
+        self._clock = clock or time.monotonic
+        self._tracker = outcome_tracker
+        self._channels = channels
+        self._signals = None
+        self._period = None
         self._active = False
 
         self._session_id = None
@@ -98,9 +143,12 @@ class SessionManager:
             )
 
             self._metrics = (
-                SessionMetrics()
+                SessionMetrics(self._clock)
             )
 
+            if self._tracker is not None:
+                self._tracker.reset()
+            self._signals = SignalWindow(self._metrics.started_at)
             self._active = True
 
             self._last_persistence_error = (
@@ -110,6 +158,99 @@ class SessionManager:
             return (
                 self._session_id
             )
+
+    def begin_reward_period(self, transition_id, baseline):
+        # Called after apply, under the same admission barrier as the coordinator.
+        with self._lock:
+            evidence = baseline["evidence"]
+            if (not self._active or self._session_id != baseline["session_id"]
+                    or self._signals.generation != evidence["generation"]
+                    or self._signals.sequence != evidence["sequence"]
+                    or self._signals.pending):
+                return None
+            self._period = _RewardPeriod(transition_id, self._clock)
+            start = self._period.metrics.started_at
+            return start, self._signals.timing(start)["active_seconds"]
+
+    def end_reward_period(self):
+        with self._lock:
+            self._period = None
+
+    def observe(self, stage, source=None):
+        with self._lock:
+            if self._active:
+                self._signals.record(self._clock(), stage, source)
+
+    def begin_batch_event(self):
+        with self._lock:
+            if self._active:
+                self._signals.pending += 1
+                return self._signals, self._signals.generation
+
+    def finish_batch_event(self, token):
+        with self._lock:
+            if token == (self._signals, self._signals.generation):
+                self._signals.pending -= 1
+
+    def observe_mode(self, paused):
+        with self._lock:
+            if self._active:
+                self._period = None
+                self._signals.transition(self._clock(), paused)
+                self._metrics.break_sequence()
+                if paused and self._tracker is not None:
+                    self._tracker.break_sequence()
+
+    def signal_snapshot(self):
+        with self._lock:
+            if not self._active:
+                return None
+            snapshot = self.get_adaptive_snapshot()
+            view = snapshot["evidence"]
+            estimate = self._fatigue_estimator.estimate(snapshot)
+            if "outcomes" in view:
+                outcomes = view["outcomes"]
+                view["outcome_samples"] = {
+                    "actions": outcomes["action_attempts"],
+                    "drags": outcomes["drag_successes"] + outcomes["drag_failures"],
+                    "cursor": outcomes["cursor_samples"],
+                }
+            return dict(view, session_id=self._session_id, fatigue=estimate,
+                        segment_id=(self._session_id, view["generation"]),
+                        channels=tuple(self._channels or ()))
+
+    def get_adaptive_snapshot(self, since=None):
+        with self._lock:
+            snapshot = self.get_snapshot()
+            if snapshot is not None:
+                view = self._signals.snapshot(self._clock(), since)
+                snapshot["evidence"] = view
+                if self._period is not None:
+                    snapshot["reward_period"] = self._period.snapshot()
+                    if not self._period.valid:
+                        view["eligible"] = False
+                        view["technical_gap"] = True
+                if self._tracker is not None:
+                    try:
+                        outcomes = self._tracker.snapshot()
+                    except Exception:
+                        view["eligible"] = False
+                        view["technical_gap"] = True
+                    else:
+                        view["outcomes"] = outcomes
+                        if outcomes["drag_active"]:
+                            view["pending_operations"] += 1
+                            view["eligible"] = False
+                        totals = view["totals"]
+                        if (outcomes["action_successes"] != totals.get("action_ok", 0)
+                                or outcomes["action_failures"] != totals.get("action_failed", 0)):
+                            view["technical_gap"] = True
+                            view["eligible"] = False
+                else:
+                    view["eligible"] = False
+                snapshot["channels"] = self._channels
+                snapshot["active_seconds"] = view["active_seconds"]
+            return snapshot
 
     def record_event(
         self,
@@ -130,9 +271,12 @@ class SessionManager:
 
                 return False
 
-            self._metrics.record_event(
-                event
-            )
+            if event is None or self._signals.paused_at is not None:
+                return False
+            self._signals.record(self._clock(), "activity")
+            self._metrics.record_event(event)
+            if self._period is not None:
+                self._period.record(event)
 
             return True
 
@@ -186,6 +330,8 @@ class SessionManager:
                 )
             )
 
+            if not estimate.available:
+                return {"level": "unavailable", "score": None, "components": {}}
             return {
                 "score":
                     estimate.score,
@@ -194,26 +340,8 @@ class SessionManager:
                     estimate.level,
 
                 "components": {
-
-                    "duration":
-                        estimate
-                        .duration_component,
-
-                    "voice_error":
-                        estimate
-                        .voice_error_component,
-
-                    "action_interval":
-                        estimate
-                        .action_interval_component,
-
-                    "movement":
-                        estimate
-                        .movement_component,
-
-                    "switching":
-                        estimate
-                        .switching_component,
+                    name: getattr(estimate, name + "_component")
+                    for name in estimate.available_components
                 }
             }
 
@@ -259,9 +387,11 @@ class SessionManager:
             )
 
             fatigue = (
-                self._estimate_fatigue(
-                    metrics_snapshot
-                )
+                self._estimate_fatigue({
+                    "metrics": metrics_snapshot,
+                    "channels": self._channels,
+                    "active_seconds": self._signals.timing(self._clock())["active_seconds"],
+                })
             )
 
             summary = {
@@ -288,6 +418,7 @@ class SessionManager:
             )
 
             self._active = False
+            self._period = None
 
             self._session_id = None
             self._started_at = None

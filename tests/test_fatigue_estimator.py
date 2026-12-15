@@ -65,7 +65,7 @@ def create_high_snapshot():
     }
 
 
-def test_empty_snapshot_returns_low_fatigue():
+def test_empty_snapshot_reports_unavailable():
 
     estimator = FatigueEstimator()
 
@@ -73,8 +73,9 @@ def test_empty_snapshot_returns_low_fatigue():
         {}
     )
 
-    assert result.score == 0.0
-    assert result.level == "low"
+    assert result.score is None
+    assert result.level == "unavailable"
+    assert not result.available
 
 
 def test_none_snapshot_is_safe():
@@ -85,8 +86,9 @@ def test_none_snapshot_is_safe():
         None
     )
 
-    assert result.score == 0.0
-    assert result.level == "low"
+    assert result.score is None
+    assert result.level == "unavailable"
+    assert not result.available
 
 
 def test_low_operational_load_returns_low():
@@ -259,5 +261,6 @@ def test_invalid_numeric_values_are_safe():
             float("inf"),
     })
 
-    assert result.score == 0.0
-    assert result.level == "low"
+    assert result.score is None
+    assert result.level == "unavailable"
+    assert not result.available

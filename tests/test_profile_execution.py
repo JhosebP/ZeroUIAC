@@ -11,6 +11,7 @@ import main
 from application.interaction import multimodal_vision_service as vision
 from application.interaction import voice_control_service as voice
 from application.profiles.profile_service import ProfileService
+from domain.commands.system_actions import SystemAction
 from domain.events.event_types import EventSource, EventType
 from domain.events.interaction_event import InteractionEvent
 from infrastructure.persistence.json_repository import InvalidDocument, StorageBusy, StorageConflict
@@ -83,9 +84,11 @@ def env(tmp_path, monkeypatch):
 
 def events(runtime):
     for _ in range(6):
+        # Simulate a completed discrete command, not a frame of continuous motion.
+        runtime.interaction_outcome_tracker.record_action_result(SystemAction.COPY, True)
+        runtime.session_manager.observe("action_ok", "voice")
         runtime.session_manager.record_event(InteractionEvent(
-            source=EventSource.HEAD, event_type=EventType.CURSOR_MOVE,
-            payload={"dx": 2, "dy": 1, "mode": "relative"},
+            EventSource.VOICE, EventType.ACTION, SystemAction.COPY,
         ))
 
 

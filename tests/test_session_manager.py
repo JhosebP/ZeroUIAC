@@ -224,13 +224,13 @@ def test_end_session_includes_fatigue():
     assert (
         summary["fatigue"]
         ["score"]
-        == 0.0
+        is None
     )
 
     assert (
         summary["fatigue"]
         ["level"]
-        == "low"
+        == "unavailable"
     )
 
 

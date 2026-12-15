@@ -23,14 +23,15 @@ class SessionMetrics:
         EventSource.GESTURE,
     )
 
-    def __init__(self):
+    def __init__(self, clock=None):
+        self._clock = clock or time.monotonic
 
         self._lock = (
             threading.RLock()
         )
 
         self.started_at = (
-            time.monotonic()
+            self._clock()
         )
 
         self.total_events = 0
@@ -98,6 +99,7 @@ class SessionMetrics:
 
         except (
             TypeError,
+            OverflowError,
             ValueError,
             AttributeError
         ):
@@ -133,6 +135,8 @@ class SessionMetrics:
             - self._last_action_timestamp
         )
 
+        if not math.isfinite(self._action_interval_sum + interval):
+            return
         self._action_interval_sum += (
             interval
         )
@@ -161,6 +165,7 @@ class SessionMetrics:
 
         except (
             TypeError,
+            OverflowError,
             ValueError
         ):
 
@@ -175,27 +180,17 @@ class SessionMetrics:
         if magnitude < 0.0:
             return
 
-        self._movement_samples += 1
+        count = self._movement_samples + 1
+        delta = magnitude - self._movement_mean
+        mean = self._movement_mean + delta / count
+        m2 = self._movement_m2 + delta * (magnitude - mean)
+        if math.isfinite(m2):
+            self._movement_samples, self._movement_mean, self._movement_m2 = count, mean, m2
 
-        delta = (
-            magnitude
-            - self._movement_mean
-        )
-
-        self._movement_mean += (
-            delta
-            / self._movement_samples
-        )
-
-        delta_2 = (
-            magnitude
-            - self._movement_mean
-        )
-
-        self._movement_m2 += (
-            delta
-            * delta_2
-        )
+    def break_sequence(self):
+        with self._lock:
+            self._last_action_timestamp = self._last_source = self._last_user_source = None
+            self._last_absolute_cursor.clear()
 
     def _record_cursor_movement(
         self,
@@ -242,6 +237,7 @@ class SessionMetrics:
 
             except (
                 TypeError,
+                OverflowError,
                 ValueError
             ):
 
@@ -272,6 +268,7 @@ class SessionMetrics:
 
             except (
                 TypeError,
+                OverflowError,
                 ValueError
             ):
 
@@ -432,7 +429,7 @@ class SessionMetrics:
 
             return max(
                 0.0,
-                time.monotonic()
+                self._clock()
                 - self.started_at
             )
 

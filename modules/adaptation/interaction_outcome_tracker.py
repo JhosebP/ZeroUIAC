@@ -32,23 +32,28 @@ class InteractionOutcomeTracker:
             threading.RLock()
         )
 
-        self.action_attempts = 0
-        self.action_successes = 0
-        self.action_failures = 0
+        self.reset()
 
-        self.drag_attempts = 0
-        self.drag_successes = 0
-        self.drag_failures = 0
+    def reset(self):
+        """Discard counters and sequences at a new session boundary."""
+        with self._lock:
+            self.action_attempts = 0
+            self.action_successes = 0
+            self.action_failures = 0
 
-        self.cursor_samples = 0
-        self.correction_events = 0
+            self.drag_attempts = 0
+            self.drag_successes = 0
+            self.drag_failures = 0
 
-        self._drag_active = False
-        self._drag_had_movement = False
+            self.cursor_samples = 0
+            self.correction_events = 0
 
-        self._last_vector_by_source = {}
+            self._drag_active = False
+            self._drag_had_movement = False
 
-        self._last_absolute_position = {}
+            self._last_vector_by_source = {}
+
+            self._last_absolute_position = {}
 
     def _safe_float(
         self,
@@ -63,6 +68,7 @@ class InteractionOutcomeTracker:
 
         except (
             TypeError,
+            OverflowError,
             ValueError
         ):
 
@@ -95,9 +101,10 @@ class InteractionOutcomeTracker:
             dy
         )
 
-        if magnitude <= 0.0:
+        if not math.isfinite(magnitude) or magnitude <= 0.0:
             return False
-
+        # Normalize only for the sign test, avoiding overflow in the dot product.
+        dx, dy = dx / magnitude, dy / magnitude
         self.cursor_samples += 1
 
         previous = (
@@ -295,7 +302,7 @@ class InteractionOutcomeTracker:
                 self.drag_attempts += 1
 
                 if success:
-
+                    self.finalize_pending_drag()
                     self._drag_active = True
 
                     self._drag_had_movement = (
@@ -317,16 +324,11 @@ class InteractionOutcomeTracker:
                 == SystemAction.STOP_DRAG
             ):
 
-                if not success:
-
-                    self.drag_failures += 1
-
-                    return False
-
                 if not self._drag_active:
-
-                    self.drag_failures += 1
-
+                    # A stop without a start is not another completed drag.
+                    return False
+                if not success:
+                    self.finalize_pending_drag()
                     return False
 
                 if self._drag_had_movement:
@@ -368,6 +370,12 @@ class InteractionOutcomeTracker:
                 )
 
             return success
+
+    def break_sequence(self):
+        with self._lock:
+            self._last_vector_by_source.clear()
+            self._last_absolute_position.clear()
+            self.finalize_pending_drag()
 
     def finalize_pending_drag(
         self

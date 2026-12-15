@@ -1144,12 +1144,20 @@ def learned_snapshot(runtime):
     )
 
 
+def confirmed_before_resume(runtime):
+    # Only the head adjustment was evaluated. The voice weight is provisional.
+    from dataclasses import replace
+    table, epsilon, parameters, weights = learned_snapshot(runtime)
+    assert weights.voice == 1.05
+    return table, epsilon, parameters, replace(weights, voice=1.0)
+
+
 def test_suspension_freezes_learning_parameters_weights_and_notifications(suspendable_runtime):
     from unittest.mock import patch
 
     runtime, state, notifications = suspendable_runtime
     controller, manager, clock, agent, _, _, _ = runtime
-    learned = learned_snapshot(runtime)
+    learned = confirmed_before_resume(runtime)
     notification_count = len(notifications)
     state.suspend()
     with patch.object(agent, 'choose_action', wraps=agent.choose_action) as choose, \
@@ -1175,7 +1183,7 @@ def test_suspension_freezes_learning_parameters_weights_and_notifications(suspen
 def test_resume_rebaselines_metrics_outcomes_and_time_without_losing_learning(suspendable_runtime):
     runtime, state, notifications = suspendable_runtime
     controller, manager, clock, _, _, _, tracker = runtime
-    learned = learned_snapshot(runtime)
+    learned = confirmed_before_resume(runtime)
     state.suspend()
     clock[0] = 150.0
     assert controller.step() is None
@@ -1254,7 +1262,7 @@ def test_resume_does_not_count_suspended_time_toward_next_window(suspendable_run
 def test_suspend_resume_between_worker_polls_is_detected(suspendable_runtime):
     runtime, state, notifications = suspendable_runtime
     controller, _, clock, *_ = runtime
-    learned = learned_snapshot(runtime)
+    learned = confirmed_before_resume(runtime)
     # No step() sees the suspended state. Generation still records the gap.
     state.suspend()
     clock[0] = 150.0
@@ -1270,7 +1278,7 @@ def test_suspend_resume_between_worker_polls_is_detected(suspendable_runtime):
 def test_finalize_cannot_learn_across_suspend_resume(suspendable_runtime):
     runtime, state, notifications = suspendable_runtime
     controller, _, clock, *_ = runtime
-    learned = learned_snapshot(runtime)
+    learned = confirmed_before_resume(runtime)
     state.suspend()
     assert controller.finalize() is None
     clock[0] = 150.0

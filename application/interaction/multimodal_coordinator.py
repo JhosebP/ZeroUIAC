@@ -97,7 +97,9 @@ class MultimodalCoordinator:
         interaction_outcome_tracker=None,
         fusion_window=0.08,
         system_mode_manager=None,
+        channels=None,
     ):
+        self.channels = channels
 
         self.event_bus = (
             event_bus
@@ -142,6 +144,7 @@ class MultimodalCoordinator:
 
         self._pending_events = []
         self._pending_generations = {}
+        self._tickets = []
 
         self._lock = (
             threading.RLock()
@@ -159,6 +162,23 @@ class MultimodalCoordinator:
             self._receive_event
         )
 
+    def _enabled(self, event):
+        if self.channels is None or event.source == EventSource.SYSTEM:
+            return True
+        key = "limb" if event.source == EventSource.GESTURE else event.source.value
+        return key in self.channels
+
+    def _observe(self, stage, event=None):
+        if self.session_manager is not None:
+            try:
+                self.session_manager.observe(stage, event.source.value if event else None)
+            except Exception:
+                pass  # Observation cannot block the command path.
+
+    def _finish_tickets(self, tickets):
+        for ticket in tickets:
+            self.session_manager.finish_batch_event(ticket)
+
     def _receive_event(
         self,
         event
@@ -173,21 +193,30 @@ class MultimodalCoordinator:
             if self._stopped:
                 return
 
+        ticket = None
         generation = self.system_mode_manager.generation
         if not self._is_system_control(event):
             with self.system_mode_manager.processing(event.timestamp) as active:
                 if not active:
                     return
                 generation = self.system_mode_manager.generation
+                if self._enabled(event) and hasattr(type(self.session_manager), "begin_batch_event"):
+                    ticket = self.session_manager.begin_batch_event()
 
         with self._lock:
 
             if self._stopped:
+                if ticket is not None:
+                    self._finish_tickets([ticket])
                 return
 
             if self._is_system_control(event) and event.payload['command'] == 'zero ui suspender':
                 self._pending_events.clear()
                 self._pending_generations.clear()
+                self._finish_tickets(self._tickets)
+                self._tickets.clear()
+            if ticket is not None:
+                self._tickets.append(ticket)
 
             self._pending_events.append(
                 event
@@ -229,12 +258,18 @@ class MultimodalCoordinator:
             )
 
         except Exception as error:
+            self._observe("measurement_failed", event)
 
             print(
                 "ERROR METRICAS DE SESION: "
                 f"{type(error).__name__}: "
                 f"{error}"
             )
+
+    def _result(self, event, success):
+        self._observe("action_ok" if success else "action_failed", event)
+        self._record_action_outcome(event.action, success)
+        self._record_session_event(event)
 
     def _record_action_outcome(
         self,
@@ -264,6 +299,7 @@ class MultimodalCoordinator:
                 )
     
         except Exception as error:
+            self._observe("measurement_failed")
         
             print(
                 "ERROR RESULTADO INTERACCION: "
@@ -295,6 +331,7 @@ class MultimodalCoordinator:
                 )
     
         except Exception as error:
+            self._observe("measurement_failed", event)
         
             print(
                 "ERROR RESULTADO CURSOR: "
@@ -320,6 +357,7 @@ class MultimodalCoordinator:
 
             events = list(self._pending_events)
             generations = self._pending_generations.copy()
+            tickets, self._tickets = self._tickets, []
             self._pending_events.clear()
             self._pending_generations.clear()
             self._timer = None
@@ -345,10 +383,19 @@ class MultimodalCoordinator:
                 with self.system_mode_manager.processing(
                     event.timestamp, generations.get(id(event), batch_generation),
                 ) as active:
-                    if active:
+                    if active and self._enabled(event):
+                        self._observe("detected_" + event.source.value, event)
                         admitted.append(event)
             resolved_events = self.fusion_engine.process_events(admitted) if admitted else []
 
+            selected_ids = {id(event) for event in resolved_events}
+            for event in admitted:
+                if id(event) not in selected_ids:
+                    with self.system_mode_manager.processing(
+                        event.timestamp, generations.get(id(event), batch_generation),
+                    ) as active:
+                        if active:
+                            self._observe("discarded", event)
             for event in resolved_events:
                 with self._lock:
                     if self._stopped:
@@ -357,18 +404,25 @@ class MultimodalCoordinator:
                 with self.system_mode_manager.processing(
                     event.timestamp, generations.get(id(event), batch_generation),
                 ) as active:
-                    if not active:
+                    if not active or not self._enabled(event):
                         continue
-                    self._record_session_event(event)
+                    if event.event_type == EventType.ACTION:
+                        self._observe("requested_action", event)
+                    elif event.event_type == EventType.CURSOR_MOVE:
+                        self._observe("requested_cursor", event)
                     try:
                         self._execute_event(event)
                     except Exception as error:
+                        if event.action in (SystemAction.DRAW, SystemAction.ERASE,
+                                            SystemAction.ERASER_ON, SystemAction.ERASER_OFF):
+                            self._observe("overlay_failed", event)
                         print(
                             "ERROR MULTIMODAL: "
                             f"{type(error).__name__}: {error}"
                         )
                         self._show_error_feedback("No se pudo ejecutar la acción")
         finally:
+            self._finish_tickets(tickets)
             # Includes fusion, execution, outcomes and feedback failures.
             with self._condition:
                 self._active_flush_threads.remove(thread_id)
@@ -386,6 +440,8 @@ class MultimodalCoordinator:
     def _execute_system_control(self, event, generation=None):
         command = event.payload['command']
         with self.system_mode_manager.processing(event.timestamp, generation) as active:
+            if generation is not None and generation != self.system_mode_manager.generation:
+                return
             if not active and command not in ('zero ui activar', 'zero ui suspender'):
                 return
             try:
@@ -421,8 +477,7 @@ class MultimodalCoordinator:
         try:
             self.overlay_service.show_feedback(text, feedback_type=feedback_type)
         except Exception:
-            # Visual feedback must not interrupt command execution.
-            pass
+            self._observe("feedback_failed")
 
     def _show_error_feedback(
         self,
@@ -443,7 +498,7 @@ class MultimodalCoordinator:
         try:
             self.overlay_service.show_error_feedback(text)
         except Exception:
-            pass
+            self._observe("feedback_failed")
 
     def _play_audio_feedback(self):
         """
@@ -459,8 +514,10 @@ class MultimodalCoordinator:
 
             return
 
-        self.audio_feedback_service \
-            .play_success()
+        try:
+            self.audio_feedback_service.play_success()
+        except Exception:
+            self._observe("feedback_failed")
 
     def _execute_event(
         self,
@@ -469,6 +526,36 @@ class MultimodalCoordinator:
         with self.system_mode_manager.processing(event.timestamp) as active:
             if active:
                 self._execute_active_event(event)
+
+    def _apply_overlay(self, event):
+        overlay = self.overlay_service
+        if overlay is None:
+            self._observe("not_executed", event)
+            if event.action == SystemAction.ERASER_ON:
+                self._show_error_feedback("Borrador no disponible")
+            return
+
+        drawing = event.action == SystemAction.DRAW
+        mode = overlay.MODE_DRAW if drawing else overlay.MODE_ERASE
+        before = bool(overlay.is_active and overlay.mode == mode)
+        desired = {SystemAction.ERASER_ON: True, SystemAction.ERASER_OFF: False}.get(
+            event.action, not before)
+        if before != desired:
+            if drawing:
+                overlay.toggle_draw()
+            else:
+                overlay.toggle_erase()
+        if bool(overlay.is_active and overlay.mode == mode) != desired:
+            self._observe("result_unconfirmed", event)
+            return
+
+        self._observe("overlay_applied" if before != desired else "overlay_unchanged", event)
+        self._record_session_event(event)
+        label = "Dibujo" if drawing else "Borrador"
+        status = "activado" if desired else "desactivado"
+        feedback = "success" if event.source == EventSource.GESTURE else "mode"
+        self._show_feedback(f"{label} {status}", feedback_type=feedback)
+        self._play_audio_feedback()
 
     def _execute_active_event(
         self,
@@ -489,216 +576,37 @@ class MultimodalCoordinator:
         ):
 
             if event.action is None:
+                self._observe("not_executed", event)
                 return
 
-            mode_feedback = (
-                "success" if event.source == EventSource.GESTURE else "mode"
-            )
-
-            # -----------------------------
-            # DIBUJO
-            # -----------------------------
-
-            if (
-                event.action
-                == SystemAction.DRAW
-                and self.overlay_service
-                is not None
-            ):
-
-                self.overlay_service \
-                    .toggle_draw()
-
-                if (
-                    self.overlay_service
-                    .is_active
-                    and self.overlay_service
-                    .mode
-                    == self.overlay_service
-                    .MODE_DRAW
-                ):
-
-                    self._show_feedback(
-                        "Dibujo activado", feedback_type=mode_feedback
-                    )
-
-                else:
-
-                    self._show_feedback(
-                        "Dibujo desactivado", feedback_type=mode_feedback
-                    )
-
-                self._play_audio_feedback()
-
+            if event.action in (SystemAction.DRAW, SystemAction.ERASE,
+                                 SystemAction.ERASER_ON, SystemAction.ERASER_OFF):
+                self._apply_overlay(event)
                 return
 
-            # -----------------------------
-            # ACTIVAR BORRADOR
-            # -----------------------------
-            
-            if (
-                event.action
-                == SystemAction.ERASER_ON
-            ):
-            
-                if self.overlay_service is None:
-                
-                    self._show_error_feedback(
-                        "Borrador no disponible"
-                    )
-            
-                    return
-            
-                if not (
-                    self.overlay_service.is_active
-                    and self.overlay_service.mode
-                    == self.overlay_service.MODE_ERASE
-                ):
-            
-                    self.overlay_service \
-                        .toggle_erase()
-            
-                self._show_feedback(
-                    "Borrador activado", feedback_type=mode_feedback
-                )
-            
-                self._play_audio_feedback()
-            
-                return
-            
-            
-            # -----------------------------
-            # DESACTIVAR BORRADOR
-            # -----------------------------
-            
-            if (
-                event.action
-                == SystemAction.ERASER_OFF
-            ):
-            
-                if self.overlay_service is None:
-                
-                    return
-            
-                if (
-                    self.overlay_service.is_active
-                    and self.overlay_service.mode
-                    == self.overlay_service.MODE_ERASE
-                ):
-            
-                    self.overlay_service \
-                        .toggle_erase()
-            
-                self._show_feedback(
-                    "Borrador desactivado", feedback_type=mode_feedback
-                )
-            
-                self._play_audio_feedback()
-            
+            if event.action in (SystemAction.ZOOM_IN, SystemAction.ZOOM_OUT) and self.zoom_service is None:
+                self._observe("not_executed", event)
                 return
 
-            # -----------------------------
-            # BORRADOR
-            # -----------------------------
-
-            if (
-                event.action
-                == SystemAction.ERASE
-                and self.overlay_service
-                is not None
-            ):
-
-                self.overlay_service \
-                    .toggle_erase()
-
-                if (
-                    self.overlay_service
-                    .is_active
-                    and self.overlay_service
-                    .mode
-                    == self.overlay_service
-                    .MODE_ERASE
-                ):
-
-                    self._show_feedback(
-                        "Borrador activado", feedback_type=mode_feedback
-                    )
-
-                else:
-
-                    self._show_feedback(
-                        "Borrador desactivado", feedback_type=mode_feedback
-                    )
-
-                self._play_audio_feedback()
-
-                return
-
-            # -----------------------------
-            # ZOOM IN
-            # -----------------------------
-
-            if (
-                event.action
-                == SystemAction.ZOOM_IN
-                and self.zoom_service
-                is not None
-            ):
-
-                result = (
-                    self.zoom_service
-                    .zoom_in()
-                )
-
+            # A limit and an unconfirmed native zoom can both return False.
+            if event.action in (SystemAction.ZOOM_IN, SystemAction.ZOOM_OUT) and self.zoom_service is not None:
+                operation = (self.zoom_service.zoom_in if event.action == SystemAction.ZOOM_IN
+                             else self.zoom_service.zoom_out)
+                try:
+                    result = operation()
+                except Exception:
+                    self._result(event, False)
+                    raise
                 if result:
-
-                    percentage = int(
-                        self.zoom_service
-                        .current_zoom
-                        * 100
-                    )
-
-                    self._show_feedback(
-                        f"Zoom {percentage}%"
-                    )
-
+                    self._observe("zoom_applied", event)
+                    self._record_session_event(event)
+                    percentage = int(self.zoom_service.current_zoom * 100)
+                    self._show_feedback(f"Zoom {percentage}%")
                     self._play_audio_feedback()
-
+                else:
+                    self._observe("zoom_unconfirmed", event)
                 return
 
-            # -----------------------------
-            # ZOOM OUT
-            # -----------------------------
-
-            if (
-                event.action
-                == SystemAction.ZOOM_OUT
-                and self.zoom_service
-                is not None
-            ):
-
-                result = (
-                    self.zoom_service
-                    .zoom_out()
-                )
-
-                if result:
-
-                    percentage = int(
-                        self.zoom_service
-                        .current_zoom
-                        * 100
-                    )
-
-                    self._show_feedback(
-                        f"Zoom {percentage}%"
-                    )
-
-                    self._play_audio_feedback()
-
-                return
-
-            # -----------------------------
             # ACCIONES NORMALES
             # -----------------------------
 
@@ -712,24 +620,14 @@ class MultimodalCoordinator:
                 )
 
             except Exception:
-            
-                self._record_action_outcome(
-                    event.action,
-                    False
-                )
-
+                self._result(event, False)
                 raise
-            
-            
-            success = bool(
-                success
-            )
 
-            self._record_action_outcome(
-                event.action,
-                success
-            )
-
+            if success is None:
+                self._observe("result_unconfirmed", event)
+                return
+            success = bool(success)
+            self._result(event, success)
 
             if not success:
             
@@ -779,6 +677,11 @@ class MultimodalCoordinator:
                 )
             )
         
+            if level == "error" and payload.get("reason") not in ("unknown_command", "low_confidence"):
+                if event.source == EventSource.VOICE:
+                    self._observe("voice_error", event)
+                self._record_session_event(event)
+
             if (
                 level == "error"
                 and message
@@ -804,8 +707,7 @@ class MultimodalCoordinator:
                     is not None
                 ):
         
-                    self.audio_feedback_service \
-                        .play_success()
+                    self._play_audio_feedback()
         
                 return
         
@@ -820,74 +722,24 @@ class MultimodalCoordinator:
             == EventType.CURSOR_MOVE
         ):
 
-            mode = (
-                event.payload.get(
-                    "mode"
-                )
-            )
-
-            if mode == "relative":
-
-                dx = (
-                    event.payload.get(
-                        "dx",
-                        0
-                    )
-                )
-
-                dy = (
-                    event.payload.get(
-                        "dy",
-                        0
-                    )
-                )
-
-                result = (
-                    self.mouse.move_relative(
-                        dx,
-                        dy
-                    )
-                )
-
-                if result is not False:
-                
-                    self._record_cursor_outcome(
-                        event
-                    )
-
+            payload = event.payload
+            try:
+                if payload.get("mode") == "relative":
+                    result = self.mouse.move_relative(payload.get("dx", 0), payload.get("dy", 0))
+                elif payload.get("mode") == "absolute" and None not in (payload.get("x"), payload.get("y")):
+                    result = self.mouse.move_to(payload["x"], payload["y"])
+                else:
+                    self._observe("cursor_unconfirmed", event)
+                    return
+            except Exception:
+                self._observe("cursor_failed", event)
+                raise
+            if result is not True:
+                self._observe("cursor_failed" if result is False else "cursor_unconfirmed", event)
                 return
-
-            if mode == "absolute":
-
-                x = (
-                    event.payload.get(
-                        "x"
-                    )
-                )
-
-                y = (
-                    event.payload.get(
-                        "y"
-                    )
-                )
-
-                if (
-                    x is not None
-                    and y is not None
-                ):
-
-                    result = (
-                        self.mouse.move_to(
-                            x,
-                            y
-                        )
-                    )
-
-                    if result is not False:
-                    
-                        self._record_cursor_outcome(
-                            event
-                        )
+            self._observe("cursor_accepted", event)
+            self._record_cursor_outcome(event)
+            self._record_session_event(event)
 
     def stop(self):
         """Reject new events and wait for active batches before finalizing.
@@ -916,6 +768,8 @@ class MultimodalCoordinator:
                 self._timer.cancel()
                 self._timer = None
             self._pending_events.clear()
+            self._finish_tickets(self._tickets)
+            self._tickets.clear()
             self._pending_generations.clear()
 
         try:

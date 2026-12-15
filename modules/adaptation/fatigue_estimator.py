@@ -10,7 +10,7 @@ class FatigueEstimate:
     operativa de fatiga.
     """
 
-    score: float
+    score: float | None
     level: str
 
     duration_component: float
@@ -18,6 +18,11 @@ class FatigueEstimate:
     action_interval_component: float
     movement_component: float
     switching_component: float
+    available_components: tuple = ()
+
+    @property
+    def available(self):
+        return bool(self.available_components)
 
 
 class FatigueEstimator:
@@ -110,6 +115,7 @@ class FatigueEstimator:
 
         except (
             TypeError,
+            OverflowError,
             ValueError
         ):
 
@@ -214,10 +220,7 @@ class FatigueEstimator:
         duration = max(
             0.0,
             self._safe_float(
-                metrics.get(
-                    "duration_seconds",
-                    0.0
-                )
+                snapshot.get("active_seconds", metrics.get("duration_seconds", 0.0))
             )
         )
 
@@ -369,6 +372,8 @@ class FatigueEstimator:
                 / average_movement
             )
 
+            if not math.isfinite(movement_ratio):
+                movement_ratio = self.movement_variability_high
             movement_component = (
                 self._normalize(
                     movement_ratio,
@@ -392,6 +397,8 @@ class FatigueEstimator:
             / duration_for_rate
         )
 
+        if not math.isfinite(switches_per_minute):
+            switches_per_minute = self.switching_high
         switching_component = (
             self._normalize(
                 switches_per_minute,
@@ -421,15 +428,26 @@ class FatigueEstimator:
             score
         )
 
+        available = []
+        if duration > 0:
+            available.append("duration")
+        if voice_events and self._safe_float(metrics.get("voice_error_rate"), -1) >= 0:
+            available.append("voice_error")
+        if action_interval_samples and self._safe_float(metrics.get("average_action_interval_seconds"), -1) >= 0:
+            available.append("action_interval")
+        if movement_samples >= 2 and average_movement and self._safe_float(metrics.get("movement_variability"), -1) >= 0:
+            available.append("movement")
+        user_events = sum(self._safe_float(source_counts.get(key))
+                          for key in ("voice", "head", "limb", "gesture"))
+        channels = snapshot.get("channels")
+        if user_events >= 2 and (channels is None or len(channels) > 1):
+            available.append("switching")
+        if metrics.get("total_events") == 0:
+            available.clear()
         return FatigueEstimate(
-            score=round(
-                score,
-                4
-            ),
-
-            level=self._classify(
-                score
-            ),
+            available_components=tuple(available),
+            score=round(score, 4) if available else None,
+            level=self._classify(score) if available else "unavailable",
 
             duration_component=round(
                 duration_component,

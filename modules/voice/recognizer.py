@@ -1,3 +1,4 @@
+import logging
 import json
 from pathlib import Path
 
@@ -153,10 +154,7 @@ class VoiceRecognizer:
                 self.STATUS_UNKNOWN
             )
 
-            print(
-                f"Comando no reconocido: "
-                f"{text}"
-            )
+            logging.getLogger(__name__).debug("Resultado fuera del catálogo")
 
             return None
 
@@ -167,27 +165,18 @@ class VoiceRecognizer:
             )
         )
 
-        if not words:
-
-            self.last_status = (
-                self.STATUS_INVALID_RESULT
-            )
-
+        if not isinstance(words, list) or not words:
+            self.last_status = self.STATUS_INVALID_RESULT
             return None
 
-        confidences = [
-            word.get(
-                "conf",
-                0.0
-            )
-            for word in words
-        ]
-
-        confidence = (
-            sum(confidences)
-            / len(confidences)
-        )
-
+        confidences = []
+        for word in words:
+            value = word.get("conf") if isinstance(word, dict) else None
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                self.last_status = self.STATUS_INVALID_RESULT
+                return None
+            confidences.append(value)
+        confidence = sum(confidences) / len(confidences)
         self.last_confidence = (
             confidence
         )
@@ -201,12 +190,7 @@ class VoiceRecognizer:
                 self.STATUS_LOW_CONFIDENCE
             )
 
-            print(
-                f"Comando descartado: "
-                f"{text} "
-                f"(confianza: "
-                f"{confidence:.2f})"
-            )
+            logging.getLogger(__name__).debug("Hipótesis con confianza insuficiente")
 
             return None
 
@@ -214,10 +198,7 @@ class VoiceRecognizer:
             self.STATUS_RECOGNIZED
         )
 
-        print(
-            f"Confianza: "
-            f"{confidence:.2f}"
-        )
+        logging.getLogger(__name__).debug("Reconocimiento aceptado")
 
         return text
 

@@ -1,3 +1,4 @@
+import math
 from contextlib import contextmanager
 import threading
 import time
@@ -185,6 +186,8 @@ class AdaptiveRuntimeController:
         self._previous_action = None
 
         self._last_adaptation_time = None
+        if hasattr(type(system_mode_manager), "set_before_activation"):
+            system_mode_manager.set_before_activation(self._before_activation)
 
         self._last_reward = None
         self._last_error = None
@@ -267,17 +270,47 @@ class AdaptiveRuntimeController:
     ):
 
         try:
-
-            return float(
-                value
-            )
-
-        except (
-            TypeError,
-            ValueError
-        ):
-
+            value = float(value)
+            return value if math.isfinite(value) else default
+        except (TypeError, ValueError, OverflowError):
             return default
+
+    def _session_snapshot(self):
+        if hasattr(type(self.session_manager), "get_adaptive_snapshot"):
+            baseline = self._baseline_snapshot or {}
+            since = baseline.get("evidence", {}).get("sequence")
+            return self.session_manager.get_adaptive_snapshot(since)
+        return self.session_manager.get_snapshot()
+
+    def _before_activation(self):
+        with self._lock:
+            self._discard()
+
+    def _eligible(self, snapshot, outcomes):
+        baseline = self._baseline_snapshot
+        evidence = snapshot.get("evidence")
+        enough = self._user_event_delta(baseline, snapshot) >= self.min_user_events
+        if evidence is not None:
+            # A delayed worker cannot validate an old adjustment with fresh,
+            # unrelated observations. Allow one polling period of scheduling lag.
+            previous = baseline.get("evidence", {})
+            elapsed = evidence["window_end"] - baseline.get("applied_at", previous["window_end"])
+            if self._pending_id is not None:
+                enough = enough and snapshot.get("reward_period", {}).get("id") == self._pending_id
+            timely = (self._pending_id is None or
+                      0 <= elapsed <= self.adaptation_interval_seconds + self.worker_poll_seconds)
+            enough = (enough and timely and evidence["eligible"]
+                      and snapshot["session_id"] == baseline["session_id"]
+                      and evidence["generation"] == previous.get("generation"))
+        if enough:
+            return True
+        # Expired evidence cannot be reused for a later provisional action.
+        if evidence is not None:
+            self._discard()
+            self._baseline_snapshot = snapshot
+            self._baseline_outcome_snapshot = outcomes
+            self._last_adaptation_time = self._clock()
+        return False
 
     def _window_action_interval(
         self,
@@ -359,9 +392,9 @@ class AdaptiveRuntimeController:
             / sample_delta
         )
 
-    def _get_outcome_snapshot(
-        self
-    ):
+    def _get_outcome_snapshot(self, snapshot=None):
+        if snapshot and "evidence" in snapshot:
+            return snapshot["evidence"].get("outcomes", {})
 
         if (
             self.interaction_outcome_tracker
@@ -444,10 +477,7 @@ class AdaptiveRuntimeController:
 
         if action_attempts > 0:
 
-            action_failure_rate = (
-                action_failures
-                / action_attempts
-            )
+            action_failure_rate = min(1.0, action_failures / action_attempts)
 
         else:
 
@@ -505,10 +535,7 @@ class AdaptiveRuntimeController:
 
         if cursor_samples > 0:
 
-            correction_rate = (
-                corrections
-                / cursor_samples
-            )
+            correction_rate = min(1.0, corrections / cursor_samples)
 
         else:
 
@@ -581,55 +608,19 @@ class AdaptiveRuntimeController:
             - previous_errors
         )
 
-        previous_switches = max(
-            0,
-            int(
-                self._safe_number(
-                    previous_metrics.get(
-                        "user_channel_switches",
-                        0
-                    )
-                )
-            )
-        )
+        # Session state and fatigue remain cumulative. Only the sequential
+        # terms use local references. Legacy snapshot providers have no period.
+        period = current_snapshot.get("reward_period")
+        if period is not None:
+            switch_delta = period["switches"]
+        else:
+            switch_delta = self._counter_delta(
+                previous_metrics, current_metrics, "user_channel_switches")
 
-        current_switches = max(
-            0,
-            int(
-                self._safe_number(
-                    current_metrics.get(
-                        "user_channel_switches",
-                        0
-                    )
-                )
-            )
-        )
-
-        switch_delta = max(
-            0,
-            current_switches
-            - previous_switches
-        )
-
-        previous_duration = max(
-            0.0,
-            self._safe_number(
-                previous_metrics.get(
-                    "duration_seconds",
-                    0.0
-                )
-            )
-        )
-
-        current_duration = max(
-            0.0,
-            self._safe_number(
-                current_metrics.get(
-                    "duration_seconds",
-                    0.0
-                )
-            )
-        )
+        previous_duration = self._safe_number(previous_snapshot.get(
+            "active_seconds", previous_metrics.get("duration_seconds", 0.0)))
+        current_duration = self._safe_number(current_snapshot.get(
+            "active_seconds", current_metrics.get("duration_seconds", 0.0)))
 
         duration_delta = max(
             0.0,
@@ -649,12 +640,8 @@ class AdaptiveRuntimeController:
 
             switch_rate = 0.0
 
-        latency = (
-            self._window_action_interval(
-                previous_metrics,
-                current_metrics
-            )
-        )
+        latency = (period["interval"] if period is not None else
+                   self._window_action_interval(previous_metrics, current_metrics))
 
         fatigue = (
             self.fatigue_estimator
@@ -687,6 +674,9 @@ class AdaptiveRuntimeController:
                 current_outcome
             )
         )
+
+        if period is not None:
+            outcome_rates["correction_rate"] = period["correction_rate"]
 
         return RewardContext(
             success=(
@@ -752,13 +742,14 @@ class AdaptiveRuntimeController:
         self._pending_id = self._sequence
 
     def _consume(self):
+        if hasattr(type(self.session_manager), "end_reward_period"):
+            self.session_manager.end_reward_period()
         self._pending_id = None
         self._previous_state = self._previous_action = self._origin = None
 
     def _discard(self):
         if self._origin is not None:
             (table, epsilon), generation, parameters, weights = self._origin
-            self._consume()
             self.q_agent.restore_persistence_snapshot(table, epsilon, replace=True)
             if self.checkpoint is not None:
                 self.checkpoint.restore_generation(generation)
@@ -767,6 +758,7 @@ class AdaptiveRuntimeController:
                     self.action_applier.parameters_manager.restore(parameters)
                 if weights is not None:
                     self.action_applier.channel_weights.restore(weights)
+            self._consume()
 
     @contextmanager
     def _transaction(self):
@@ -786,6 +778,8 @@ class AdaptiveRuntimeController:
         context = self._build_reward_context(
             self._baseline_snapshot, snapshot, self._baseline_outcome_snapshot, outcomes
         )
+        if context.fatigue_level is None:
+            return None, context
         reward = self.reward_calculator.calculate(context)
         self.q_agent.update(
             state=self._previous_state, action=self._previous_action,
@@ -819,13 +813,10 @@ class AdaptiveRuntimeController:
             if generation == self._system_generation:
                 return False
 
-            self._baseline_snapshot = self.session_manager.get_snapshot()
-            self._baseline_outcome_snapshot = self._get_outcome_snapshot()
+            self._baseline_snapshot = self._session_snapshot()
+            self._baseline_outcome_snapshot = self._get_outcome_snapshot(self._baseline_snapshot)
             self._last_adaptation_time = self._clock()
-            if self.checkpoint is not None:
-                self._discard()
-            else:
-                self._consume()
+            self._discard()
             # Do not credit a pre-suspension action with a post-resume reward.
             self._previous_state = None
             self._previous_action = None
@@ -842,12 +833,11 @@ class AdaptiveRuntimeController:
             if self._stop_event.is_set():
                 return None
             snapshot = (
-                self.session_manager
-                .get_snapshot()
+                self._session_snapshot()
             )
 
             outcome_snapshot = (
-                self._get_outcome_snapshot()
+                self._get_outcome_snapshot(snapshot)
             )
 
             if snapshot is None:
@@ -885,18 +875,7 @@ class AdaptiveRuntimeController:
 
                 return None
 
-            user_event_delta = (
-                self._user_event_delta(
-                    self._baseline_snapshot,
-                    snapshot
-                )
-            )
-
-            if (
-                user_event_delta
-                < self.min_user_events
-            ):
-
+            if not self._eligible(snapshot, outcome_snapshot):
                 return None
 
             current_state = (
@@ -913,6 +892,9 @@ class AdaptiveRuntimeController:
                 )
             )
 
+            if fatigue.score is None:
+                self._discard()
+                return None
             reward, context = self._evaluate(
                 snapshot, outcome_snapshot, current_state, terminal=False
             )
@@ -932,6 +914,14 @@ class AdaptiveRuntimeController:
                     action
                 )
             )
+            if "evidence" in snapshot:
+                boundary = self.session_manager.begin_reward_period(self._pending_id, snapshot)
+                if boundary is None:
+                    self._discard()
+                    self._baseline_snapshot = None
+                    return None
+                snapshot["applied_at"], snapshot["active_seconds"] = boundary
+                now = self._clock()
             parameters_after = self._observation_snapshot("parameters_manager")
             weights_after = self._observation_snapshot("channel_weights")
 
@@ -1010,7 +1000,11 @@ class AdaptiveRuntimeController:
             return self._finalize_active()
 
         with self.system_mode_manager.processing(finalizing=True) as active:
-            if not active or self._rebaseline_after_system_transition():
+            if not active:
+                with self._lock:
+                    self._discard()
+                return None
+            if self._rebaseline_after_system_transition():
                 return None
             return self._finalize_active()
 
@@ -1022,12 +1016,11 @@ class AdaptiveRuntimeController:
 
         with self._transaction():
             snapshot = (
-                self.session_manager
-                .get_snapshot()
+                self._session_snapshot()
             )
 
             outcome_snapshot = (
-                self._get_outcome_snapshot()
+                self._get_outcome_snapshot(snapshot)
             )
 
             if snapshot is None:
@@ -1044,14 +1037,7 @@ class AdaptiveRuntimeController:
 
                 return None
 
-            if (
-                self._user_event_delta(
-                    self._baseline_snapshot,
-                    snapshot
-                )
-                < self.min_user_events
-            ):
-
+            if not self._eligible(snapshot, outcome_snapshot):
                 return None
 
             current_state = (
@@ -1064,6 +1050,9 @@ class AdaptiveRuntimeController:
             reward, _ = self._evaluate(
                 snapshot, outcome_snapshot, current_state, terminal=True
             )
+            if reward is None:
+                self._discard()
+                return None
 
             self._baseline_snapshot = (
                 snapshot
@@ -1102,8 +1091,7 @@ class AdaptiveRuntimeController:
     def start(self):
 
         snapshot = (
-            self.session_manager
-            .get_snapshot()
+            self._session_snapshot()
         )
 
         if snapshot is None:
@@ -1119,7 +1107,7 @@ class AdaptiveRuntimeController:
             )
 
             self._baseline_outcome_snapshot = (
-                self._get_outcome_snapshot()
+                self._get_outcome_snapshot(snapshot)
             )
 
             self._previous_state = None

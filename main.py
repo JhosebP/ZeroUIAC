@@ -235,6 +235,7 @@ def print_session_summary(
         print(
             "Fatiga operativa: "
             f"{fatigue_level} "
+            f"{'(índice parcial) ' if len(fatigue.get('components', {})) < 5 else ''}"
             f"({fatigue_score:.2f})"
         )
 
@@ -541,7 +542,11 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
         )
     )
 
+    session_manager = SessionManager(
+        persistence=context.sessions, outcome_tracker=interaction_outcome_tracker, channels=context.channels,
+    )
     system_mode_manager = resources.mode = SystemModeManager(
+        on_transition=session_manager.observe_mode,
         release_held_actions=mouse_controller.stop_drag,
     )
 
@@ -561,20 +566,11 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
         EventBus()
     )
 
-    session_persistence = context.sessions
 
     fusion_engine = (
         FusionEngine(
             channel_weights=(
                 adaptive_channel_weights
-            )
-        )
-    )
-
-    session_manager = (
-        SessionManager(
-            persistence=(
-                session_persistence
             )
         )
     )
@@ -610,6 +606,7 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
 
     multimodal_coordinator = resources.coordinator = (
         MultimodalCoordinator(
+            channels=context.channels,
             system_mode_manager=system_mode_manager,
             event_bus=event_bus,
             fusion_engine=(
@@ -670,6 +667,7 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
 
     voice_service = (
         VoiceControlService(
+            observe=session_manager.observe,
             system_mode_manager=system_mode_manager,
             event_bus=event_bus,
             calibration_profile=profile,

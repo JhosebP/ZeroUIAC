@@ -72,7 +72,9 @@ class VoiceControlService:
         voice_mode_manager,
         zoom_mode_manager=None,
         system_mode_manager=None,
+        observe=None,
     ):
+        self._observer = observe
         self.event_bus = (
             event_bus
         )
@@ -108,6 +110,13 @@ class VoiceControlService:
         self._ready = threading.Event()
         self._failure = None
         self.release_error = None
+
+    def _observe(self, stage):
+        if self._observer is not None:
+            try:
+                self._observer(stage)
+            except Exception:
+                pass  # Diagnostic failure cannot disable system controls.
 
     def _publish_voice_error(
         self,
@@ -219,56 +228,13 @@ class VoiceControlService:
         )
 
         if command is None:
-
-            status = getattr(
-                recognizer,
-                "last_status",
-                None
-            )
-
-            # Con MagicMock y otros
-            # reconocedores de prueba,
-            # evitamos interpretar objetos
-            # arbitrarios como estados.
-            if not isinstance(
-                status,
-                str
-            ):
-                return None
-
-            if (
-                status
-                == VoiceRecognizer
-                .STATUS_UNKNOWN
-            ):
-
-                self._publish_voice_error(
-                    message=(
-                        "Comando no reconocido"
-                    ),
-                    reason=(
-                        "unknown_command"
-                    )
-                )
-
-            elif (
-                status
-                == VoiceRecognizer
-                .STATUS_LOW_CONFIDENCE
-            ):
-
-                self._publish_voice_error(
-                    message=(
-                        "No se pudo confirmar "
-                        "el comando"
-                    ),
-                    reason=(
-                        "low_confidence"
-                    )
-                )
-
+            status = getattr(recognizer, "last_status", None)
+            if status in ("partial", "unknown", "low_confidence", "empty", "invalid_result"):
+                self._observe("voice_" + status)
+            # A rejected hypothesis does not establish a command attempt.
             return None
 
+        self._observe("voice_recognized")
         if self._handle_system_control(command, recognizer):
             return command
 
@@ -446,7 +412,11 @@ class VoiceControlService:
                 ):
                     self._handle_system_control(command, recognizer)
                     return command
+                if command is not None:
+                    self._observe("ignored_command")
                 return None
+            if audio is not None:
+                self._observe("audio_block")
             return self._process_active_audio(audio, recognizer)
 
     def _process_active_audio(self, audio, recognizer):

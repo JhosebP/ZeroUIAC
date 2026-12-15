@@ -258,7 +258,7 @@ def test_zoom_in_command_is_published():
         == SystemAction.ZOOM_IN
     )
 
-def test_unknown_command_publishes_error_status():
+def test_unknown_speech_does_not_establish_a_command_error():
 
     (
         service,
@@ -283,29 +283,7 @@ def test_unknown_command_publishes_error_status():
 
     assert result is None
 
-    event_bus.publish \
-        .assert_called_once()
-
-    event = (
-        event_bus.publish
-        .call_args
-        .args[0]
-    )
-
-    assert (
-        event.event_type
-        == EventType.STATUS
-    )
-
-    assert (
-        event.payload["level"]
-        == "error"
-    )
-
-    assert (
-        event.payload["message"]
-        == "Comando no reconocido"
-    )
+    event_bus.publish.assert_not_called()
 
 
 def test_partial_audio_does_not_publish_error():

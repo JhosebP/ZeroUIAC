@@ -10,7 +10,9 @@ class UnsafeSystemStateError(RuntimeError):
 class SystemModeManager:
     """Shared admission barrier for input processing and suspend/resume."""
 
-    def __init__(self, clock=None, *, release_held_actions=None):
+    def __init__(self, clock=None, *, release_held_actions=None, on_transition=None):
+        self._on_transition = on_transition
+        self._before_activation = None
         self._lock = threading.RLock()
         self._clock = clock or time.monotonic
         self._suspended = False
@@ -20,6 +22,14 @@ class SystemModeManager:
         self._release_pending = False
         self._closing = False
 
+    def _observe(self, paused):
+        if self._on_transition is not None:
+            try:
+                self._on_transition(paused)
+            except Exception:
+                # Measurement must never prevent physical release or activation.
+                pass
+
     def suspend(self):
         # In-flight admitted work finishes before this transition returns.
         with self._lock:
@@ -28,6 +38,7 @@ class SystemModeManager:
                 self._generation += 1
                 self._accept_after = self._clock()
                 self._release_pending = self._release_held_actions is not None
+                self._observe(True)
             if self._release_pending:
                 try:
                     self._release_held_actions()
@@ -53,6 +64,10 @@ class SystemModeManager:
         with self._lock:
             return self._release_pending
 
+    def set_before_activation(self, callback):
+        with self._lock:
+            self._before_activation = callback
+
     def activate(self):
         with self._lock:
             if self._closing:
@@ -62,7 +77,11 @@ class SystemModeManager:
                     "La liberación sigue pendiente. Vuelva a solicitar la suspensión."
                 )
             if self._suspended:
+                # Keep admission closed if the confirmed generation cannot be restored.
+                if self._before_activation is not None:
+                    self._before_activation()
                 self._suspended = False
+                self._observe(False)
                 self._generation += 1
                 self._accept_after = self._clock()
 
