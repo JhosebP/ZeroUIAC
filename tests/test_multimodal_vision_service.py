@@ -389,4 +389,7 @@ def test_recovered_face_starts_head_smoothing_from_zero():
         service._process_head(frame)
 
         event = service.event_bus.publish.call_args.args[0]
-        assert event.payload == {'mode': 'relative', 'dx': 7, 'dy': -7}
+        assert event.payload == {
+            'mode': 'relative', 'dx': 7, 'dy': -7,
+            'adaptive_factor': 1.0, 'adaptive_revision': None,
+        }

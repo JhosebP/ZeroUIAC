@@ -40,8 +40,9 @@ class LimbControlService:
             LimbCursorMapper()
         )
 
-    def run(self):
+    def run(self, *, consent):
 
+        consent.check("camera")
         camera = cv2.VideoCapture(
             0,
             cv2.CAP_DSHOW
@@ -89,12 +90,14 @@ class LimbControlService:
 
         try:
 
-            while True:
+            while consent.allowed('camera'):
 
                 success, frame = (
                     camera.read()
                 )
 
+                if not consent.allowed("camera"):
+                    break
                 if not success:
 
                     print(

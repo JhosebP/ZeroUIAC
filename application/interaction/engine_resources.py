@@ -24,7 +24,7 @@ class EngineResources:
 
     def _error(self, name, error):
         self.errors.append(error)
-        _report(f"ERROR DE CIERRE ({name}): {type(error).__name__}: {error}")
+        _report(f"ERROR DE CIERRE ({name}): {type(error).__name__}")
 
     def _attempt(self, name, callback):
         try:
@@ -65,6 +65,9 @@ class EngineResources:
             self._attempt("voz", self.voice.stop)
         if self.coordinator is not None:
             self._attempt("coordinador", self.coordinator.stop)
+        consent = getattr(self, "consent", None)
+        if consent and consent.withdrawn.is_set() and self.runtime:
+            self._attempt("cancelación", lambda: self.runtime.set_adaptation_enabled(False))
         if self.runtime is not None:
             self._attempt("adaptación", self.runtime.stop)
         if self.mode is not None:

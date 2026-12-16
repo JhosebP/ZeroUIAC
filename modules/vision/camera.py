@@ -2,10 +2,14 @@ import cv2
 
 
 def main():
+    from tkinter.messagebox import askyesno
+    if not askyesno("Cámara", "¿Autoriza la prueba local de cámara hasta salir con Q?", default="no"):
+        return
     # Cámara predeterminada de Windows
     camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
 
     if not camera.isOpened():
+        camera.release()
         print("ERROR: No se pudo abrir la cámara.")
         return
 

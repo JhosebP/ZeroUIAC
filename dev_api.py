@@ -116,13 +116,15 @@ class DevelopmentFacade:
 
 facade = DevelopmentFacade()
 
-app = create_app(facade)
+app = create_app(facade, development=True)
 
 
 if __name__ == "__main__":
-    uvicorn.run(
-        app,
-        host="127.0.0.1",
-        port=8765,
-        log_level="warning",
-    )
+    from presentation.native_privacy import native_panel
+    with native_panel(app.state.control):
+        uvicorn.run(
+            app,
+            host="127.0.0.1",
+            port=8765,
+            log_level="critical", proxy_headers=False, access_log=False, ws="none",
+        )

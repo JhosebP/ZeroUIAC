@@ -17,7 +17,8 @@ class MicrophoneStream:
         self.block_size = block_size
         self.gain = gain
 
-        self.audio_queue = queue.Queue()
+        self.audio_queue = queue.Queue(maxsize=4)
+        self.permitted = lambda: False
 
         self.stream = None
 
@@ -29,6 +30,8 @@ class MicrophoneStream:
         status
     ):
 
+        if not self.permitted():
+            return
         if status:
             print(
                 f"Micrófono: {status}"
@@ -47,12 +50,16 @@ class MicrophoneStream:
             32767
         ).astype(np.int16)
 
-        self.audio_queue.put(
-            data.tobytes()
-        )
+        if self.permitted():
+            try:
+                self.audio_queue.put_nowait(data.tobytes())
+            except queue.Full:
+                pass
 
     def start(self):
 
+        if not self.permitted():
+            raise PermissionError("Micrófono no autorizado")
         self.stream = sd.RawInputStream(
             samplerate=self.sample_rate,
             blocksize=self.block_size,
@@ -61,6 +68,8 @@ class MicrophoneStream:
             callback=self._callback
         )
 
+        if not self.permitted():
+            raise PermissionError("Micrófono no autorizado")
         self.stream.start()
 
     def read(self, timeout=0.5):
@@ -76,6 +85,8 @@ class MicrophoneStream:
             return None
 
     def stop(self):
+        self.permitted = lambda: False
+        self.audio_queue = queue.Queue(maxsize=4)
 
         if self.stream is not None:
 

@@ -42,6 +42,16 @@ def documents(root):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from application.security.consent import Consent
+
+    @contextmanager
+    def synthetic(context, visual):
+        result.consent = Consent(context, visual)
+        result.consent.request(lambda device: True)
+        yield result.consent
+
+    monkeypatch.setattr(main, "authorize", synthetic)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(main, "__file__", str(tmp_path / "synthetic.py"))
     paths = StoragePaths()

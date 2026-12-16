@@ -6,6 +6,17 @@
 
 <ion-content class="ion-padding">
 
+  <section aria-label="Control local">
+    <p role="status">{{ control.message() }} {{ control.code() }}</p>
+    @if (control.authorized()) {
+      <ion-button [disabled]="control.busy()" (click)="control.revoke()">Desvincular</ion-button>
+    } @else if (control.code()) {
+      <ion-button [disabled]="control.busy()" (click)="control.exchange()">Completar vinculación</ion-button>
+    } @else {
+      <ion-button [disabled]="control.busy()" (click)="control.request()">Solicitar vinculación</ion-button>
+    }
+  </section>
+  @if (control.authorized()) {
   <div class="dashboard">
 
     <div class="dashboard-header">
@@ -759,4 +770,5 @@
 
 </div>
 
+  }
 </ion-content>

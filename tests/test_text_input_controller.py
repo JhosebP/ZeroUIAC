@@ -8,6 +8,8 @@ from infrastructure.windows.text_input_controller import TextInputController
 
 @pytest.fixture
 def clipboard(monkeypatch):
+    monkeypatch.setattr(text_input, "foreground", lambda: 42)
+    monkeypatch.setattr(text_input, "sequence", lambda: 1)
     state = {"text": "previous code", "order": [], "inserted": [], "pending": False}
 
     def copy(text):
@@ -167,3 +169,32 @@ def test_zero_delay_is_supported_for_explicit_configuration(clipboard):
 def test_invalid_delay_is_rejected(delay):
     with pytest.raises(ValueError):
         TextInputController(paste_delay=delay)
+
+
+def test_changed_focus(clipboard, monkeypatch):
+    controller = TextInputController()
+    assert controller.select_target()
+    monkeypatch.setattr(text_input, "foreground", lambda: 43)
+    assert not controller.write_text("private")
+    assert not clipboard["order"]
+
+
+def test_lost_focus_before_dispatch(clipboard, monkeypatch):
+    monkeypatch.setattr(text_input, "foreground", Mock(side_effect=[42, 42, None]))
+    assert not TextInputController().write_text("private")
+    assert not clipboard["inserted"]
+    assert clipboard["text"] == "previous code"
+
+
+def test_same_value_new_sequence(clipboard, monkeypatch):
+    monkeypatch.setattr(text_input, "sequence", Mock(side_effect=[1, 1, 2, 2, 3]))
+    assert TextInputController().write_text("private")
+    assert clipboard["text"] == "private "
+
+
+def test_withdraw_before_dispatch(clipboard):
+    controller = TextInputController()
+    controller.permitted = Mock(side_effect=[True, True, False])
+    assert not controller.write_text("private")
+    assert not clipboard["inserted"]
+    assert clipboard["text"] == "previous code"

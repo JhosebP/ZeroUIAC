@@ -164,8 +164,7 @@ class MagnificationController:
 
                     print(
                         "ERROR MAGNIFICATION: "
-                        f"{type(error).__name__}: "
-                        f"{error}"
+                        f"{type(error).__name__}"
                     )
 
                     command["result"][0] = (

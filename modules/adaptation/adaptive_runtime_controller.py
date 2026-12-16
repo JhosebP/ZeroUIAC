@@ -894,6 +894,21 @@ class AdaptiveRuntimeController:
                         error.add_note(f"Restauración fallida: {type(restore).__name__}")
                 raise
 
+    @contextmanager
+    def _publication(self, terminal):
+        # Caller owns mode and runtime. Evidence sealing, scoring, restoration,
+        # persistence and subscriber callbacks must not hold this short lock.
+        mode = self.system_mode_manager
+        if mode is None:
+            yield True
+            return
+        with mode.boundary.lock:
+            yield mode.boundary.permits(terminal=terminal)
+
+    def _cancel_closing(self):
+        self._discard("closing")
+        self._baseline_snapshot = None
+
     def _seal(self, snapshot):
         # The mode barrier serializes suspension and configuration publication.
         # The controller lock serializes cancellation, step and finalize.
@@ -929,7 +944,12 @@ class AdaptiveRuntimeController:
                     pending["reward_error"] = type(error).__name__
                 if not self._seal(snapshot):
                     return None, None
-                self._vetoes.reject(pending)
+                with self._publication(terminal) as live:
+                    if live:
+                        self._vetoes.reject(pending)
+                if not live:
+                    self._cancel_closing()
+                    return None, None
             if verdict == Verdict.CRITICAL:
                 self._safety.enabled = False
                 self._last_error = "Configuración adaptativa no verificable"
@@ -945,14 +965,21 @@ class AdaptiveRuntimeController:
         allowed = self._allowed(snapshot) if not terminal else None
         if not self._seal(snapshot):
             return None, None
-        self.q_agent.update(
-            state=self._previous_state, action=self._previous_action,
-            reward=reward, next_state=current_state, terminal=terminal,
-            next_allowed=allowed,
-        )
-        self.q_agent.decay_exploration()
-        if self.checkpoint is not None:
-            self.checkpoint.confirm(self.q_agent)
+        # The session cut has been retired. Withdrawal can still win until
+        # this commit, including while the cut was being checked.
+        with self._publication(terminal) as live:
+            if live:
+                self.q_agent.update(
+                    state=self._previous_state, action=self._previous_action,
+                    reward=reward, next_state=current_state, terminal=terminal,
+                    next_allowed=allowed,
+                )
+                self.q_agent.decay_exploration()
+                if self.checkpoint is not None:
+                    self.checkpoint.confirm(self.q_agent)
+        if not live:
+            self._cancel_closing()
+            return None, None
         self._safety.record("confirmed", "evaluated", reward=reward, terminal=terminal)
         self._consume()
         self._last_reward = reward
@@ -1073,6 +1100,10 @@ class AdaptiveRuntimeController:
                     observation(snapshot, self._safety.profile)):
                 self._safety.record("waiting", "invalid_reference")
                 return None
+            mode = self.system_mode_manager
+            if mode is not None and not mode.boundary.permits():
+                self._cancel_closing()
+                return None
             self._begin_action()
             allowed = self._allowed(snapshot)
             action = self.q_agent.choose_action(current_state, allowed=allowed)
@@ -1085,12 +1116,12 @@ class AdaptiveRuntimeController:
             before = configuration(self.action_applier)
             parameters_before = self._observation_snapshot("parameters_manager")
             weights_before = self._observation_snapshot("channel_weights")
-            changed = (
-                self.action_applier
-                .apply(
-                    action
-                )
-            )
+            with self._publication(False) as live:
+                if live:
+                    changed = self.action_applier.apply(action)
+            if not live:
+                self._cancel_closing()
+                return None
             after = configuration(self.action_applier)
             if (bool(changed) != (action != AdaptiveAction.NO_CHANGE)
                     or after != expected_change(before, action, self.action_applier)):

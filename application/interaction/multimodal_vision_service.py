@@ -822,21 +822,6 @@ class MultimodalVisionService:
                 "calibrada correctamente."
             )
 
-            print(
-                f"Yaw neutral: "
-                f"{self.profile.neutral_yaw:.2f}"
-            )
-
-            print(
-                f"Pitch neutral: "
-                f"{self.profile.neutral_pitch:.2f}"
-            )
-
-            print(
-                f"Roll neutral: "
-                f"{self.profile.neutral_roll:.2f}"
-            )
-
     def _start_range_calibration(self):
 
         self.range_samples = []
@@ -903,13 +888,22 @@ class MultimodalVisionService:
 
     def run(self, check_voice=None):
 
+        self.consent.check("camera")
         camera = cv2.VideoCapture(
             0,
             cv2.CAP_DSHOW
         )
 
         self._resources.callback(cv2.destroyAllWindows)
-        self._resources.callback(camera.release)
+        def release():
+            try:
+                camera.release()
+            except Exception:
+                self.consent.report("camera", "liberación sin confirmar")
+                raise
+            self.consent.report("camera", "cerrado")
+
+        self._resources.callback(release)
         camera.set(
             cv2.CAP_PROP_FRAME_WIDTH,
             1280
@@ -926,6 +920,7 @@ class MultimodalVisionService:
         )
 
         if not camera.isOpened():
+            self.consent.report("camera", "apertura fallida")
             raise RuntimeError("No se pudo abrir la cámara.")
 
         print("Control visual:", " + ".join(sorted(channel.value for channel in self.channels)))
@@ -934,11 +929,17 @@ class MultimodalVisionService:
             controls = "C: neutral | R: rango | " + controls
         print(controls)
 
-        while True:
+        self.consent.report("camera", "abierta")
+        while self.consent.allowed("camera"):
             if check_voice is not None:
                 check_voice()
 
+            self.consent.check("camera")
             success, frame = camera.read()
+            if not self.consent.allowed("camera"):
+                break
+            if success:
+                self.consent.report("camera", "captura observada")
             if not success:
                 raise RuntimeError("No se pudo capturar el frame.")
 

@@ -172,11 +172,6 @@ def print_session_summary(
     print("==============================")
 
     print(
-        "ID: "
-        f"{summary.get('session_id')}"
-    )
-
-    print(
         "Duracion: "
         f"{duration:.1f} segundos"
     )
@@ -329,6 +324,9 @@ def print_adaptation_summary(result):
     print("\n".join(lines))
 
 
+from presentation.native_privacy import authorize
+
+
 def build_local_api(
     *,
     system_mode_manager,
@@ -340,6 +338,7 @@ def build_local_api(
     zoom_mode_manager,
     commands_presenter,
     adaptive_runtime,
+    control=None,
 ):
     """Compose the API facade from the exact instances used by the motor."""
     facade = ZeroUIApplicationFacade(
@@ -354,7 +353,7 @@ def build_local_api(
         command_catalog_provider=get_command_catalog,
         adaptive_runtime=adaptive_runtime,
     )
-    return facade, create_app(facade)
+    return facade, create_app(facade, control=control) if control else create_app(facade)
 
 
 def warn_api_unavailable():
@@ -373,11 +372,23 @@ def main(*, unassigned=False):
             with execution_context(paths, lifecycle, unassigned, tracker) as context:
                 return _run_engine(mark_safety, context, paths, tracker)
     except (StorageError, RuntimeError) as error:
-        print(f"No se pudo continuar con el motor: {error}")
+        print(f"Inicio bloqueado ({type(error).__name__}). Revise la selección, los datos y la liberación pendiente. --unassigned solo permite el modo histórico explícito.")
         return 1
 
 
-def _run_engine(mark_safety, context, paths, interaction_outcome_tracker):
+def _run_engine(mark_safety, context, paths, tracker):
+    visual = bool(context.channels & {Channel.HEAD, Channel.LIMB})
+    with authorize(context, visual) as consent:
+        if not all(consent.allowed(d) for d in consent.required):
+            print("Inicio cancelado por falta de consentimiento.")
+            return 1
+        status = _run_authorized(mark_safety, context, paths, tracker, consent)
+    if status == 0:
+        print("ZeroUI-AC finalizado.")
+    return status
+
+
+def _run_authorized(mark_safety, context, paths, interaction_outcome_tracker, consent):
     print("")
     print("==============================")
     print("          ZEROUI-AC")
@@ -456,13 +467,15 @@ def _run_engine(mark_safety, context, paths, interaction_outcome_tracker):
 
     except ValueError as error:
         if personal:
-            raise StorageError(f"No se pudo iniciar el aprendizaje individual: {error}") from error
+            raise StorageError(f"No se pudo iniciar el aprendizaje individual: {type(error).__name__}") from error
         print(
             "ADVERTENCIA Q-LEARNING: "
-            f"{error}"
+            f"{type(error).__name__}"
         )
 
     resources = EngineResources()
+    resources.consent = consent
+    consent.resources = resources
     mark_safety(release_pending=True)
     status = 0
     try:
@@ -474,26 +487,30 @@ def _run_engine(mark_safety, context, paths, interaction_outcome_tracker):
         if not resources.started:
             status = 1
     except Exception as error:
-        print(f"Error de ejecución: {type(error).__name__}: {error}")
+        print(f"Error de ejecución: {type(error).__name__}")
         status = 3 if isinstance(error, StorageError) else 1
     finally:
-        resources.close()
+        consent.boundary.close()
+        try:
+            resources.close()
+        finally:
+            consent.control.revoke(close=True)
 
     if resources.voice is not None and resources.voice.worker_error is not None:
         error = resources.voice.worker_error
-        print(f"Error del trabajador de voz: {type(error).__name__}: {error}")
+        print(f"Error del trabajador de voz: {type(error).__name__}")
         status = max(status, 1)
     if resources.runtime is not None:
         error = resources.runtime.get_last_error()
         if error:
-            print(f"Evaluación adaptativa incompleta: {error}")
+            print(f"Evaluación adaptativa incompleta: {type(error).__name__}")
             status = max(status, 2)
 
     if not resources.errors:
         try:
             mark_safety(release_pending=False)
         except StorageError as error:
-            print(f"No se pudo confirmar el cierre en disco: {error}")
+            print(f"No se pudo confirmar el cierre en disco: {type(error).__name__}")
             status = 4
     else:
         print("Liberación sin confirmar. Se conserva el marcador preventivo.")
@@ -504,8 +521,6 @@ def _run_engine(mark_safety, context, paths, interaction_outcome_tracker):
             resources.sessions, interaction_outcome_tracker, adaptive_parameters_manager,
             adaptive_channel_weights, q_learning_agent, q_learning_persistence, resources.runtime,
         ))
-    if status == 0:
-        print("ZeroUI-AC finalizado.")
     return status
 
 
@@ -546,8 +561,13 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
     session_manager = SessionManager(
         persistence=context.sessions, outcome_tracker=interaction_outcome_tracker, channels=context.channels,
     )
+    def mode_changed(paused):
+        resources.consent.suspended = paused
+        session_manager.observe_mode(paused)
+
     system_mode_manager = resources.mode = SystemModeManager(
-        on_transition=session_manager.observe_mode,
+        boundary=resources.consent.boundary,
+        on_transition=mode_changed,
         release_held_actions=mouse_controller.stop_drag,
     )
 
@@ -653,6 +673,9 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
         TextInputController()
     )
 
+    text_input_controller.permitted = lambda: (
+        resources.consent.allowed("microphone") and system_mode_manager.is_active()
+    )
     dictation_service = (
         DictationService(
             recognizer=(
@@ -709,11 +732,14 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
             )
         )
 
+        vision_service.consent = resources.consent
+        resources.consent.check("camera")
         vision_service.open_trackers()
 
     api_server = None
     try:
         api_facade, api_app = build_local_api(
+            control=resources.consent.control,
             system_mode_manager=system_mode_manager,
             session_manager=session_manager,
             adaptive_parameters_manager=adaptive_parameters_manager,
@@ -740,11 +766,12 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
     print("")
     print(
         "Sesion iniciada: "
-        f"{session_id}"
+        "local"
     )
     print("")
 
     resources.runtime = adaptive_runtime
+    resources.consent.check("microphone")
     adaptive_started = (
         adaptive_runtime.start()
     )
@@ -781,12 +808,16 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
             warn_api_unavailable()
 
     resources.voice = voice_service
+    voice_service.consent = resources.consent
+    resources.consent.check("microphone")
     voice_service.start()
     resources.started = True
     if vision_service is None:
         print("Solo voz. Pulse Ctrl+C para salir.")
         while voice_service.thread.is_alive():
             voice_service.stop_event.wait(0.25)
+        if resources.consent.withdrawn.is_set():
+            return
         raise RuntimeError("El servicio de voz se detuvo inesperadamente.")
     vision_service.run(check_voice=voice_service.require_running)
 
@@ -813,14 +844,13 @@ def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_m
         print(
             "ADVERTENCIA AL GUARDAR "
             "Q-LEARNING: "
-            f"{type(error).__name__}: "
-            f"{error}"
+            f"{type(error).__name__}"
         )
 
     try:
         session_summary = session_manager.end_session()
     except Exception as error:
-        print(f"Error al finalizar la sesión: {error}")
+        print(f"Error al finalizar la sesión: {type(error).__name__}")
         return 3
 
     q_table_snapshot = (
@@ -977,7 +1007,7 @@ def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_m
 
         print(
             "Advertencia persistencia: "
-            f"{persistence_error}"
+            "SESSION_WRITE"
         )
 
     print("==============================")

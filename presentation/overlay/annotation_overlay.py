@@ -81,6 +81,8 @@ class AnnotationOverlay:
             threading.Event()
         )
 
+        self._cleanup_failed = False
+        self._timer = None
         self._root = None
 
         self._canvas = None
@@ -361,6 +363,7 @@ class AnnotationOverlay:
 
             return
 
+        self._cleanup_failed = False
         self._stop_event.clear()
 
         self._thread = (
@@ -406,6 +409,8 @@ class AnnotationOverlay:
         else:
 
             self._thread = None
+            if self._cleanup_failed:
+                raise RuntimeError("Cierre del overlay sin confirmar.")
 
     def _make_click_through(self):
         """
@@ -592,6 +597,7 @@ class AnnotationOverlay:
                 tk.Tk()
             )
 
+            self._root.report_callback_exception = self._callback_error
             self._root.title(
                 "ZeroUI-AC Overlay"
             )
@@ -667,7 +673,7 @@ class AnnotationOverlay:
 
             self._make_click_through()
 
-            self._root.after(
+            self._timer = self._root.after(
                 self.refresh_ms,
                 self._tick
             )
@@ -675,19 +681,30 @@ class AnnotationOverlay:
             self._root.mainloop()
 
         except Exception as error:
-
-            print(
-                "ERROR EN OVERLAY:",
-                error
-            )
-
+            print("ERROR EN OVERLAY:", type(error).__name__)
         finally:
+            # Only the thread that created the interpreter may tear it down.
+            try:
+                if self._root is not None:
+                    try:
+                        if self._timer is not None:
+                            self._root.after_cancel(self._timer)
+                    finally:
+                        self._root.destroy()
+            except tk.TclError:
+                self._cleanup_failed = True
+            finally:
+                self._timer = None
+                self._canvas = None
+                self._root = None
 
-            self._canvas = None
-
-            self._root = None
+    def _callback_error(self, exc_type, value, traceback):
+        # Do not let Tk retain UI frames in sys.last_traceback.
+        self._root.quit()
+        print("ERROR EN OVERLAY:", exc_type.__name__)
 
     def _tick(self):
+        self._timer = None
         if self.system_mode_manager is not None:
             with self.system_mode_manager.processing() as active:
                 self._tick_with_state(active)
@@ -708,15 +725,7 @@ class AnnotationOverlay:
 
             if self._root is not None:
 
-                try:
-
-                    self._root.quit()
-
-                    self._root.destroy()
-
-                except tk.TclError:
-
-                    pass
+                self._root.quit()
 
             return
 
@@ -886,7 +895,7 @@ class AnnotationOverlay:
 
         if self._root is not None:
 
-            self._root.after(
+            self._timer = self._root.after(
                 self.refresh_ms,
                 self._tick
             )

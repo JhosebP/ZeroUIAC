@@ -1,6 +1,6 @@
 from copy import deepcopy
 import pytest
-from fastapi.testclient import TestClient
+from tests.control_client import linked
 
 from presentation.api import create_app
 from presentation.api import app as app_module
@@ -61,7 +61,7 @@ def facade():
 
 @pytest.fixture
 def client(facade):
-    return TestClient(create_app(facade))
+    return linked(create_app(facade, development=True))
 
 
 def test_health_check_is_static_and_does_not_call_facade(client, facade):
@@ -123,7 +123,7 @@ def test_get_requests_do_not_mutate_facade(client, facade):
     ],
 )
 def test_facade_failures_return_controlled_error_without_internal_details(path, method):
-    client = TestClient(create_app(FakeFacade(fail=method)))
+    client = linked(create_app(FakeFacade(fail=method)))
     response = client.get(path) if method.startswith("get_") else client.post(path)
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal ZeroUI operation failed"}
@@ -159,8 +159,8 @@ def test_cors_does_not_allow_arbitrary_external_origin(client):
 def test_create_app_instances_keep_facade_state_isolated():
     first_facade = FakeFacade()
     second_facade = FakeFacade()
-    first_client = TestClient(create_app(first_facade))
-    second_client = TestClient(create_app(second_facade))
+    first_client = linked(create_app(first_facade))
+    second_client = linked(create_app(second_facade))
 
     assert first_client.post("/api/system/suspend").json()["suspended"] is True
     assert first_facade.state["active"] is False
@@ -187,7 +187,7 @@ def test_missing_frontend_entry_keeps_api_available(
         (frontend / "index.html").mkdir()
     monkeypatch.setattr(app_module, "FRONTEND_DIR", frontend)
 
-    with TestClient(create_app(facade)) as client:
+    with linked(create_app(facade, development=True)) as client:
         assert client.get("/").status_code == 404
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/status").json() == facade.status
@@ -212,7 +212,7 @@ def test_valid_frontend_serves_assets_and_fallback_with_api(tmp_path, monkeypatc
     (tmp_path / "app.js").write_text("console.log('ZeroUI');", encoding="utf-8")
     monkeypatch.setattr(app_module, "FRONTEND_DIR", tmp_path)
 
-    with TestClient(create_app(facade)) as client:
+    with linked(create_app(facade, development=True)) as client:
         assert client.get("/").text == entry
         assert client.get("/home", headers={"Accept": "text/html"}).text == entry
         assert client.get("/app.js").text == "console.log('ZeroUI');"

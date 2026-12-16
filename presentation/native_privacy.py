@@ -1,0 +1,151 @@
+"""Native console companion. All Tk operations stay on the UI thread."""
+from contextlib import contextmanager
+from threading import Event, Thread
+from application.security.consent import Consent
+
+
+def _panel(control, stop, ready, consent=None):
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+
+    root = tk.Tk()
+    timer = None
+    callback_failed = False
+    try:
+        root.title("ZeroUI-AC · Privacidad local")
+        root.withdraw()
+        if consent:
+            reasons = {
+                "microphone": "Micrófono para comandos, reactivación y dictado en la ventana activa.",
+                "camera": "Cámara para seguimiento de movimientos y vista previa.",
+            }
+
+            def ask(device):
+                return messagebox.askyesno("Permiso para esta ejecución",
+                    reasons[device] + "\nProcesamiento local incluso en suspensión. "
+                    "Puede retirar el permiso cerrando este panel y finalizar el motor. ¿Autoriza?",
+                    parent=root, default="no")
+
+            if not consent.request(ask):
+                return
+
+        info = ttk.Label(root, padding=10)
+        info.pack()
+        shown = [None]
+
+        def button(label, fn):
+            widget = ttk.Button(root, text=label, command=fn)
+            widget.pack(fill="x")
+            widget.bind("<Return>", lambda event: event.widget.invoke())
+            return widget
+
+        def decide(allow):
+            control.decide(shown[0], allow, replace=True)
+
+        def leave():
+            if consent:
+                consent.withdraw()
+            else:
+                control.revoke(close=True)
+            root.quit()
+
+        button("Abrir o renovar vinculación (60 s)", control.open_window)
+        approve = button("Aprobar y sustituir sesión si existe", lambda: decide(True))
+        button("Rechazar solicitud", lambda: decide(False))
+        button("Revocar control web", control.revoke)
+        button("Retirar permisos y salir" if consent else "Cerrar vinculación", leave).focus_set()
+        root.protocol("WM_DELETE_WINDOW", leave)
+
+        def tick():
+            nonlocal timer
+            timer = None
+            if stop.is_set():
+                root.quit()
+                return
+            session, phase, code = control.status()
+            shown[0] = code if phase == "pending" else None
+            approve.configure(state="normal" if shown[0] else "disabled")
+            message = f"Control {session} · Solicitud {phase}\nCompare el código con su panel antes de aprobar {shown[0] or ''}"
+            if consent:
+                if consent.suspended:
+                    message += "\nInteracción suspendida. Sigue autorizado el procesamiento de sensores."
+                for name, record in consent.snapshot().items():
+                    message += f"\n{name} · {record['state']}"
+            info.configure(text=message)
+            timer = root.after(150, tick)
+
+        def callback_error(exc_type, value, traceback):
+            nonlocal callback_failed
+            callback_failed = True
+            root.quit()
+
+        root.report_callback_exception = callback_error
+        root.deiconify()
+        tick()
+        ready.set()
+        root.mainloop()
+        if callback_failed:
+            raise RuntimeError("Error de evento del panel de privacidad.")
+    finally:
+        try:
+            if not stop.is_set() and consent and not consent.withdrawn.is_set():
+                consent.withdraw()
+        finally:
+            # Break both Python cycles (root -> handler -> root and tick ->
+            # tick -> widgets). Tcl must not survive until GC on another thread.
+            tick = None
+            vars(root).pop("report_callback_exception", None)
+            try:
+                if timer is not None:
+                    root.after_cancel(timer)
+            finally:
+                root.destroy()
+
+
+@contextmanager
+def native_panel(control, consent=None):
+    stop, ready, failed, finished = Event(), Event(), Event(), Event()
+
+    def run():
+        try:
+            _panel(control, stop, ready, consent)
+        except Exception as error:
+            failed.set()
+            print(f"Panel de privacidad no disponible ({type(error).__name__}).")
+            if consent:
+                consent.withdraw()
+        finally:
+            try:
+                control.revoke(close=True)
+            finally:
+                ready.set()
+                finished.set()
+
+    worker = Thread(target=run, name="Privacidad", daemon=False)
+    worker.start()
+    try:
+        ready.wait()
+        if failed.is_set():
+            raise RuntimeError("Error de inicio del panel de privacidad.")
+        yield
+    finally:
+        stop.set()
+        try:
+            control.revoke(close=True)
+        finally:
+            # Repeated Ctrl+C must not interrupt a live Thread.join on Windows.
+            while not finished.is_set():
+                try:
+                    finished.wait(0.2)
+                except KeyboardInterrupt:
+                    print("Esperando el cierre del panel de privacidad.")
+            worker.join()
+    if failed.is_set():
+        raise RuntimeError("Error de cierre del panel de privacidad.")
+
+
+@contextmanager
+def authorize(context, visual):
+    consent = Consent(context, visual)
+    with native_panel(consent.control, consent):
+        yield consent

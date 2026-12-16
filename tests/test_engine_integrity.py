@@ -137,7 +137,7 @@ def test_finalize_reward_failure_keeps_previous_generation(env, capsys):
 
     env.interact = fail
     assert main.main() == 2
-    assert "terminal reward" in capsys.readouterr().out
+    assert "Evaluación adaptativa incompleta" in capsys.readouterr().out
     assert read_learning(env, key) == env.expected
     assert not marker(env)
     main.MouseController.return_value.stop_drag.assert_called_once()
@@ -196,7 +196,7 @@ def test_mic_stop_failure_is_not_success(env, capsys):
     voice.MicrophoneStream.return_value.stop.side_effect = RuntimeError("mic release")
     assert main.main() == 4
     assert marker(env)
-    assert "mic release" in capsys.readouterr().out
+    assert "liberación de micrófono sin confirmar" in capsys.readouterr().out
     main.MouseController.return_value.stop_drag.assert_called_once()
     main.AnnotationOverlay.return_value.stop.assert_called_once()
     main.ZoomService.return_value.close.assert_called_once()
@@ -260,8 +260,9 @@ def test_multiple_errors_do_not_skip_drag_or_hide_original(env, capsys):
     assert main.main() == 4
     assert not mouse.held and marker(env)
     output = capsys.readouterr().out
-    for name in ("interaction", "mic", "overlay", "zoom"):
-        assert name + " fault" in output
+    for name in ("Error de ejecución", "liberación de micrófono", "superposición", "zoom"):
+        assert name in output
+    assert " fault" not in output
     assert "ZeroUI-AC finalizado." not in output
 
 
@@ -310,7 +311,8 @@ def test_worker_and_release_errors_reported_together(env, capsys):
     mic.stop.side_effect = RuntimeError("worker release")
     assert main.main() == 4
     output = capsys.readouterr().out
-    assert "worker startup" in output and "worker release" in output
+    assert "Error del trabajador de voz" in output and "liberación de micrófono" in output
+    assert "worker startup" not in output and "worker release" not in output
     assert marker(env)
     main.MouseController.return_value.stop_drag.assert_called_once()
     vision.FaceTracker.return_value.close.assert_called_once()
@@ -326,7 +328,8 @@ def test_release_failure_does_not_hide_persistence_failure(env, capsys):
     env.interact = fail
     assert main.main() == 4
     output = capsys.readouterr().out
-    assert "release lost" in output and "save lost" in output
+    assert "liberación de micrófono" in output and "ADVERTENCIA AL GUARDAR" in output
+    assert "release lost" not in output and "save lost" not in output
     assert "Q-learning guardado." not in output
     assert marker(env)
 
@@ -335,6 +338,7 @@ def test_independent_cleanup_for_partial_camera_setup(monkeypatch):
     from contextlib import ExitStack
     service = object.__new__(vision.MultimodalVisionService)
     service._resources = ExitStack()
+    service.consent = Mock()
     camera = Mock()
     camera.set.side_effect = RuntimeError("camera configuration")
     monkeypatch.setattr(vision.cv2, "VideoCapture", Mock(return_value=camera))

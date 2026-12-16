@@ -5,6 +5,11 @@ import threading
 import uvicorn
 
 
+def _validate(host, port):
+    if host != "127.0.0.1" or type(port) is not int or port != 8765:
+        raise ValueError("Invalid local binding")
+
+
 class LocalApiServer:
     """Run one Uvicorn server without blocking the application's main thread."""
 
@@ -16,6 +21,7 @@ class LocalApiServer:
         port=8765,
         on_error=None,
     ):
+        _validate(host, port)
         self.host = host
         self.port = port
         self._app = app
@@ -33,10 +39,11 @@ class LocalApiServer:
             if self._start_requested or self._stop_requested:
                 return False
 
+            host, port = self.host, self.port
+            _validate(host, port)
             config = uvicorn.Config(
                 self._app,
-                host=self.host,
-                port=self.port,
+                host=host, port=port, proxy_headers=False, ws="none",
                 log_level="critical",
                 access_log=False,
                 timeout_graceful_shutdown=5.0,
@@ -67,6 +74,9 @@ class LocalApiServer:
             with self._lock:
                 failed = failed or not self._stop_requested
             if failed:
+                control = getattr(getattr(self._app, "state", None), "control", None)
+                if control is not None:
+                    control.revoke(close=True)
                 self._report_error()
 
     def _report_error(self):
@@ -91,6 +101,9 @@ class LocalApiServer:
             if server is not None:
                 server.should_exit = True
 
+        control = getattr(getattr(self._app, "state", None), "control", None)
+        if control is not None:
+            control.revoke(close=True)
         if thread is not None and thread is not threading.current_thread():
             thread.join()
 

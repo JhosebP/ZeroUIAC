@@ -96,6 +96,9 @@ class FaceTracker:
 
 
 def main():
+    from tkinter.messagebox import askyesno
+    if not askyesno("Cámara", "¿Autoriza la prueba local de cámara hasta salir con Q?", default="no"):
+        return
 
     camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
 
@@ -104,6 +107,7 @@ def main():
     camera.set(cv2.CAP_PROP_FPS, 30)
 
     if not camera.isOpened():
+        camera.release()
         print("ERROR: No se pudo abrir la cámara.")
         return
 

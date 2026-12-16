@@ -3,7 +3,7 @@ from threading import Event
 from unittest.mock import Mock
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.control_client import linked
 
 from application.facade import ZeroUIApplicationFacade
 from application.interaction.action_executor import ActionExecutor
@@ -112,7 +112,7 @@ def test_api_reports_failure_and_retries_without_restoring_old_drag(runtime, mon
     monkeypatch.setattr(app, "FRONTEND_DIR", tmp_path / "absent")
     executor.execute(SystemAction.START_DRAG)
     mouse.fail = True
-    with TestClient(app.create_app(facade)) as client:
+    with linked(app.create_app(facade)) as client:
         error = client.post("/api/system/suspend")
         assert error.status_code == 503 and "liberar" in error.json()["detail"]
         assert "simulated failure" not in error.text

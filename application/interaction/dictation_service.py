@@ -40,6 +40,8 @@ class DictationService:
         Activa el modo dictado.
         """
 
+        if not self.text_input_controller.select_target():
+            return False
         self.recognizer.reset()
 
         self.voice_mode_manager \

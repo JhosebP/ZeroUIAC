@@ -1,4 +1,25 @@
+import ctypes
 import math
+
+
+def foreground():
+    # Active top-level window and focused control in the foreground input queue.
+    from ctypes import wintypes
+
+    class GUIInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("windows", wintypes.HWND * 6), ("caret", wintypes.RECT)]
+
+    info = GUIInfo()
+    info.size = ctypes.sizeof(info)
+    if ctypes.windll.user32.GetGUIThreadInfo(0, ctypes.byref(info)) and all(info.windows[:2]):
+        return tuple(info.windows[:2])
+    return None
+
+
+def sequence():
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
 import threading
 import time
 
@@ -33,6 +54,12 @@ class TextInputController:
         if not math.isfinite(delay) or delay < 0:
             raise ValueError("paste_delay must be finite and non-negative")
         self.paste_delay = delay
+        self.target = None
+        self.permitted = lambda: True
+
+    def select_target(self):
+        self.target = foreground()
+        return bool(self.target)
 
     def write_text(
         self,
@@ -63,16 +90,27 @@ class TextInputController:
 
         with self._clipboard_lock:
             try:
+                target = self.target if self.target is not None else foreground()
+                if not target or not self.permitted():
+                    return False
+                before = sequence()
                 previous_clipboard = pyperclip.paste()
+                if not before or sequence() != before or foreground() != target or not self.permitted():
+                    return False
             except Exception:
                 # Do not replace content that we cannot back up.
                 return False
 
             success = False
             paste_attempted = False
+            written = None
             try:
-                pyperclip.copy(text)
-                if pyperclip.paste() == text:
+                try:
+                    pyperclip.copy(text)
+                finally:
+                    written = sequence()
+                if (written and pyperclip.paste() == text and sequence() == written
+                        and foreground() == target and self.permitted()):
                     # A failed hotkey may already have sent some keys.
                     paste_attempted = True
                     pyautogui.hotkey("ctrl", "v")
@@ -91,7 +129,7 @@ class TextInputController:
                 finally:
                     try:
                         # Preserve a newer clipboard value from another app.
-                        if pyperclip.paste() == text:
+                        if written and pyperclip.paste() == text and sequence() == written:
                             pyperclip.copy(previous_clipboard)
                             if pyperclip.paste() != previous_clipboard:
                                 success = False

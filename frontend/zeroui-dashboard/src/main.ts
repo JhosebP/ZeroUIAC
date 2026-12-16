@@ -13,11 +13,13 @@ import {
 } from '@ionic/angular';
 
 import {
-  provideHttpClient
+  provideHttpClient, withInterceptors
 } from '@angular/common/http';
 
 import { AppComponent } from './app/app.component';
 import { routes } from './app/app.routes';
+
+import { localControl } from './app/core/services/control.service';
 
 bootstrapApplication(AppComponent, {
   providers: [
@@ -34,6 +36,6 @@ bootstrapApplication(AppComponent, {
       withComponentInputBinding()
     ),
 
-    provideHttpClient(),
+    provideHttpClient(withInterceptors([localControl])),
   ],
 });

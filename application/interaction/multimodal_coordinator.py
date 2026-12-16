@@ -281,8 +281,7 @@ class MultimodalCoordinator:
 
             print(
                 "ERROR METRICAS DE SESION: "
-                f"{type(error).__name__}: "
-                f"{error}"
+                f"{type(error).__name__}"
             )
 
     def _result(self, event, success):
@@ -322,8 +321,7 @@ class MultimodalCoordinator:
         
             print(
                 "ERROR RESULTADO INTERACCION: "
-                f"{type(error).__name__}: "
-                f"{error}"
+                f"{type(error).__name__}"
             )
     
     
@@ -354,8 +352,7 @@ class MultimodalCoordinator:
         
             print(
                 "ERROR RESULTADO CURSOR: "
-                f"{type(error).__name__}: "
-                f"{error}"
+                f"{type(error).__name__}"
             )
 
     def _flush(self):
@@ -482,7 +479,7 @@ class MultimodalCoordinator:
                             self.session_manager.fail_evidence(token, "partial_batch")
                         print(
                             "ERROR MULTIMODAL: "
-                            f"{type(error).__name__}: {error}"
+                            f"{type(error).__name__}"
                         )
                         self._show_error_feedback("No se pudo ejecutar la acción")
                     finally:
@@ -852,7 +849,7 @@ class MultimodalCoordinator:
                 # by EventBus.publish() before unsubscription.
                 print(
                     "ERROR DESUSCRIPCION MULTIMODAL: "
-                    f"{type(error).__name__}: {error}"
+                    f"{type(error).__name__}"
                 )
 
             with self._condition:
@@ -866,7 +863,7 @@ class MultimodalCoordinator:
                 except Exception as error:
                     print(
                         "ERROR CIERRE INTERACCION: "
-                        f"{type(error).__name__}: {error}"
+                        f"{type(error).__name__}"
                     )
         finally:
             with self._condition:

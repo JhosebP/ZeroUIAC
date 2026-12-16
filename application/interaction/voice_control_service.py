@@ -50,8 +50,6 @@ class VoiceControlService:
         en la aplicación activa.
     """
 
-
-
     ACTIVATE_DICTATION_COMMAND = (
         "activar dictado"
     )
@@ -184,8 +182,8 @@ class VoiceControlService:
                 self.system_mode_manager.suspend()
             elif command == "zero ui activar":
                 self.system_mode_manager.activate()
-        except UnsafeSystemStateError as error:
-            error_message = str(error)
+        except UnsafeSystemStateError:
+            error_message = "No se pudo liberar la acción con seguridad."
             print(error_message)
 
         if command in ("zero ui suspender", "zero ui activar"):
@@ -238,11 +236,6 @@ class VoiceControlService:
         if self._handle_system_control(command, recognizer):
             return command
 
-        print(
-            f"Comando reconocido: "
-            f"{command}"
-        )
-
         if (
             command
             == self.ACTIVATE_DICTATION_COMMAND
@@ -250,7 +243,8 @@ class VoiceControlService:
 
             recognizer.reset()
 
-            self.dictation_service.start()
+            if self.dictation_service.start() is False:
+                return None
 
             self._publish_voice_feedback(
                 message="Dictado activado",
@@ -332,11 +326,6 @@ class VoiceControlService:
             event
         )
 
-        print(
-            f"Evento de voz publicado: "
-            f"{action.value}"
-        )
-
         return command
 
     def _process_dictation_mode(
@@ -384,11 +373,6 @@ class VoiceControlService:
             )
 
             return result
-
-        print(
-            f"Texto dictado: "
-            f"{result}"
-        )
 
         return result
 
@@ -441,6 +425,7 @@ class VoiceControlService:
 
     def _run(self):
 
+        self.consent.check("microphone")
         recognizer = VoiceRecognizer(sample_rate=self.profile.microphone_sample_rate)
 
         microphone = MicrophoneStream(
@@ -457,7 +442,14 @@ class VoiceControlService:
         try:
             if self.stop_event.is_set():
                 return
-            microphone.start()
+            microphone.permitted = lambda: self.consent.allowed("microphone")
+            self.consent.check("microphone")
+            try:
+                microphone.start()
+            except Exception:
+                self.consent.report("microphone", "apertura fallida")
+                raise
+            self.consent.report("microphone", "abierto")
             self._ready.set()
 
             print(
@@ -465,7 +457,7 @@ class VoiceControlService:
             )
 
             while (
-                not self.stop_event.is_set()
+                self.consent.allowed('microphone') and not self.stop_event.is_set()
             ):
 
                 audio = (
@@ -477,6 +469,9 @@ class VoiceControlService:
                 if audio is None:
                     continue
 
+                if not self.consent.allowed("microphone"):
+                    break
+                self.consent.report("microphone", "captura observada")
                 self.process_audio(
                     audio,
                     recognizer
@@ -486,9 +481,11 @@ class VoiceControlService:
 
             try:
                 microphone.stop()
+                self.consent.report("microphone", "cerrado")
             except Exception as error:
                 # Preserve any simultaneous recognition error independently.
                 self.release_error = error
+                self.consent.report("microphone", "liberación sin confirmar")
 
     def _worker(self):
         try:

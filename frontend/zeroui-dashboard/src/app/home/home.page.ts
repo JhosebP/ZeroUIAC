@@ -1,6 +1,7 @@
+import { ControlService } from '../core/services/control.service';
 import {
   Component,
-  OnInit,
+  effect,
   OnDestroy,
   signal
 } from '@angular/core';
@@ -57,7 +58,7 @@ import {
     IonSpinner
   ]
 })
-export class HomePage implements OnInit, OnDestroy {
+export class HomePage implements OnDestroy {
 
   // ==============================
   // ESTADO GENERAL
@@ -91,60 +92,35 @@ export class HomePage implements OnInit, OnDestroy {
   // ACTUALIZACIÓN AUTOMÁTICA
   // ==============================
 
-  private refreshInterval:
-    ReturnType<typeof setInterval> | null = null;
-
-
-  constructor(
-    private zeroUiApi: ZeroUiApiService
-  ) {}
-
-
-  // ==============================
-  // CICLO DE VIDA
-  // ==============================
-
-  ngOnInit(): void {
-
-    // Primera carga del dashboard
-    this.refreshDashboard();
-
-    // Actualización automática cada 5 segundos
-    this.refreshInterval = setInterval(
-      () => {
-
-        this.refreshDashboard(false);
-
-      },
-      5000
-    );
-
+  constructor(private zeroUiApi: ZeroUiApiService, public control: ControlService) {
+    effect(cleanup => {
+      if (this.control.authorized()) {
+        this.refreshDashboard();
+        const timer = setInterval(() => this.refreshDashboard(false), 5000);
+        cleanup(() => clearInterval(timer));
+      } else {
+        this.status.set(null);
+        this.adaptation.set(null);
+        this.session.set(null);
+        this.commands.set(null);
+        this.connected.set(false);
+        this.loading.set(false);
+        this.error.set(false);
+        this.actionLoading.set(false);
+        this.actionMessage.set('');
+      }
+    });
   }
-
 
   ngOnDestroy(): void {
-
-    if (this.refreshInterval !== null) {
-
-      clearInterval(
-        this.refreshInterval
-      );
-
-      this.refreshInterval = null;
-
-    }
-
+    this.control.clear();
   }
-
-
-  // ==============================
-  // DASHBOARD
-  // ==============================
 
   refreshDashboard(
     showLoading: boolean = true
   ): void {
 
+    if (!this.control.authorized()) return;
     this.loadStatus(showLoading);
 
     this.loadAdaptation();

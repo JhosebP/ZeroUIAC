@@ -69,11 +69,12 @@ class HeadControlService:
         self.last_range_calibration = 0.0
         self.calibration_cooldown = 3.0
 
-    def run(self):
+    def run(self, *, consent):
         """
         Inicia cámara y control por cabeza.
         """
 
+        consent.check("camera")
         camera = cv2.VideoCapture(
             0,
             cv2.CAP_DSHOW
@@ -112,10 +113,12 @@ class HeadControlService:
 
         try:
 
-            while True:
+            while consent.allowed('camera'):
 
                 success, frame = camera.read()
 
+                if not consent.allowed("camera"):
+                    break
                 if not success:
 
                     print(
