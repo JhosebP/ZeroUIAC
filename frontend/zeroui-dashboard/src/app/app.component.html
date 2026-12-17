@@ -1,3 +1,39 @@
 <ion-app>
-  <ion-router-outlet></ion-router-outlet>
+  <div class="viewport">
+    <header>
+      <strong>ZeroUI-AC</strong>
+      @if (control.context(); as context) {
+        <nav aria-label="Principal">
+          <a routerLink="/home" routerLinkActive="selected" ariaCurrentWhenActive="page">Inicio</a>
+          @if (context.scope === 'administration') {
+            <a routerLink="/profiles" routerLinkActive="selected" ariaCurrentWhenActive="page">Perfiles</a>
+          } @else {
+            <a routerLink="/history" routerLinkActive="selected" ariaCurrentWhenActive="page">Historial</a>
+          }
+          <a routerLink="/help" routerLinkActive="selected" ariaCurrentWhenActive="page">Ayuda</a>
+        </nav>
+        <button class="secondary" [disabled]="control.busy()" (click)="control.revoke()">Desvincular</button>
+      }
+    </header>
+    <main tabindex="-1" #content>
+      @if (control.authorized()) {
+        <p role="status">{{ control.message() }} · {{ control.context()?.scope === 'administration'
+          ? 'Administración local' : control.context()?.profile_name || 'Histórico sin perfil' }}</p>
+        <router-outlet (activate)="content.focus(); content.parentElement?.scrollTo(0,0)" />
+      } @else {
+        <section class="sheet pairing">
+          <h1>Vincular este navegador</h1>
+          <p>En la ventana nativa de ZeroUI-AC, abre la vinculación. Solicítala aquí y compara ambos códigos antes de aprobar.</p>
+          <p role="status">{{ control.message() }} <strong>{{ control.code() }}</strong></p>
+          @if (control.code()) {
+            <div class="actions"><button [disabled]="control.busy()" (click)="control.exchange()">Completar vinculación</button>
+            <button class="secondary" [disabled]="control.busy()" (click)="control.clear()">Volver</button></div>
+          } @else {
+            <button [disabled]="control.busy()" (click)="control.request()">Solicitar vinculación</button>
+          }
+          <p>Para renovar el plazo de 60 segundos, vuelve a abrir la vinculación en la ventana nativa.</p>
+        </section>
+      }
+    </main>
+  </div>
 </ion-app>

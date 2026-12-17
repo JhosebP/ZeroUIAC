@@ -162,7 +162,15 @@ class JsonRepository:
         """Enumerate primary JSON names in this repository's directory."""
         try:
             self._check(self.path.parent)
-            return sorted(self.path.parent.glob("*.json"))
+            try:
+                directory = os.scandir(self.path.parent)
+            except FileNotFoundError:
+                return []
+            # Once opened, an interrupted traversal or close is not an empty archive.
+            with directory as entries:
+                return sorted(self.path.parent / entry.name for entry in entries
+                              if entry.name.lower().endswith(".json")
+                              and not entry.is_dir(follow_symlinks=False))
         except OSError:
             raise StorageIOError("Could not list JSON storage.") from None
 
@@ -184,10 +192,13 @@ class JsonRepository:
                 file.write(raw)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(temp, path)
+            self._publish(temp, path)
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+
+    def _publish(self, temp, path):
+        os.replace(temp, path)
 
     def _isolate(self, path, raw):
         archive = path.with_name(f"{path.name}.{_token(raw)}.corrupt")

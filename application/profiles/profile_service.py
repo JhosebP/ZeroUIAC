@@ -7,7 +7,8 @@ from application.calibration.calibration_service import CalibrationService
 from application.profiles.profile_lifecycle import ProfileLifecycle
 from domain.models.calibration_profile import CalibrationProfile
 from domain.models.individual_profile import (
-    AssistedDraft, Channel, IndividualProfile, ProfilePreferences, SetupMode, SetupStatus,
+    AssistedDraft, CALIBRATION_GROUPS, Channel, IndividualProfile, ProfilePreferences,
+    SetupMode, SetupStatus, differs,
 )
 from infrastructure.persistence.json_repository import InvalidDocument, StorageConflict
 from infrastructure.persistence.profile_repository import ProfileRepository, validate_name
@@ -15,6 +16,10 @@ from infrastructure.persistence.schema import number, object_data
 
 
 class ProfileNotFound(ValueError):
+    pass
+
+
+class ProfileStepConflict(InvalidDocument):
     pass
 
 
@@ -32,8 +37,8 @@ class _DraftCalibration:
 
 
 class ProfileService:
-    def __init__(self, storage_root=None):
-        self.repository = ProfileRepository(storage_root)
+    def __init__(self, storage_root=None, *, publication=None):
+        self.repository = ProfileRepository(storage_root, publication=publication)
         self.lifecycle = ProfileLifecycle(self.repository.paths.root)
 
     def snapshot(self):
@@ -143,7 +148,7 @@ class ProfileService:
             raise InvalidDocument("Unsupported manual calibration field.")
         with self._profile_edit(profile_id, revision) as (registry, profile):
             if profile.draft is not None:
-                raise InvalidDocument("Cancel or confirm the assisted draft first.")
+                raise ProfileStepConflict("Cancel or confirm the assisted draft first.")
             calibration = replace(profile.calibration, **settings)
             if neutral is not None:
                 calibration = self._samples(calibration, [neutral], cervical=False)
@@ -163,7 +168,7 @@ class ProfileService:
     def _update_draft(self, profile_id, revision, update):
         with self._profile_edit(profile_id, revision) as (registry, profile):
             if profile.draft is None:
-                raise InvalidDocument("No assisted configuration is in progress.")
+                raise ProfileStepConflict("No assisted configuration is in progress.")
             return self._put(registry, profile, draft=update(profile.draft))
 
     def choose_assisted_channels(self, profile_id, available, selected, *, revision):
@@ -178,7 +183,7 @@ class ProfileService:
     @staticmethod
     def _require_channel(draft, channel):
         if draft.preferences is None or channel not in draft.preferences.channels:
-            raise InvalidDocument("This step does not apply to the selected channels.")
+            raise ProfileStepConflict("This step does not apply to the selected channels.")
 
     @staticmethod
     def _samples(calibration, samples, *, cervical):
@@ -196,6 +201,11 @@ class ProfileService:
         else:
             service.calibrate_neutral(checked)
         return service.get_profile()
+
+    @staticmethod
+    def measured_neutral(samples):
+        measured = ProfileService._samples(CalibrationProfile(), samples, cervical=False)
+        return {axis: getattr(measured, "neutral_" + axis) for axis in ("yaw", "pitch", "roll")}
 
     def record_assisted_pose(self, profile_id, samples, *, revision, cervical=False):
         def record(draft):
@@ -229,17 +239,50 @@ class ProfileService:
     def verify_assisted(self, profile_id, *, revision):
         def verify(draft):
             if replace(draft, verified=True).pending_steps():
-                raise InvalidDocument("Complete the applicable assisted steps before verification.")
+                raise ProfileStepConflict("Complete the applicable assisted steps before verification.")
             return replace(draft, verified=True)
         return self._update_draft(profile_id, revision, verify)
 
-    def confirm_assisted(self, profile_id, *, revision):
+    @staticmethod
+    def _applicable(draft):
+        channels = draft.preferences.channels
+        groups = ["gain", "sample_rate"]
+        if Channel.LIMB in channels:
+            groups.append("limb")
+        if Channel.HEAD in channels:
+            groups.extend(("neutral", "range"))
+        return groups
+
+    @classmethod
+    def review_fields(cls, profile):
+        # Older drafts have no persisted base revision. Never infer which of
+        # two distinct recorded poses was measured last from a fresh GET.
+        draft = profile.draft
+        if not draft or not draft.preferences:
+            return []
+        return [key for key in cls._applicable(draft)
+                if differs(profile.calibration, draft.calibration, CALIBRATION_GROUPS[key])
+                and (profile.calibration.is_calibrated if key == "neutral" else
+                     profile.status == SetupStatus.READY or profile.calibration.is_calibrated)]
+
+    def confirm_assisted(self, profile_id, *, revision, resolutions=None):
         with self._profile_edit(profile_id, revision) as (registry, profile):
             draft = profile.draft
             if draft is None or draft.pending_steps():
-                raise InvalidDocument("Assisted configuration is incomplete.")
+                raise ProfileStepConflict("Assisted configuration is incomplete.")
+            resolutions = {} if resolutions is None else resolutions
+            if (set(resolutions) != set(self.review_fields(profile))
+                    or any(choice not in ("current", "draft") for choice in resolutions.values())):
+                raise ProfileStepConflict("Review calibration differences before confirming.")
+            # Only fields explicitly configurable in this assisted flow may
+            # replace live settings. Hidden and unrelated fields stay current.
+            changes = {name: getattr(draft.calibration, name)
+                       for key in self._applicable(draft)
+                       if resolutions.get(key, "draft") == "draft"
+                       for name in CALIBRATION_GROUPS[key]}
             return self._put(
-                registry, profile, preferences=draft.preferences, calibration=draft.calibration,
+                registry, profile, preferences=draft.preferences,
+                calibration=replace(profile.calibration, **changes),
                 mode=SetupMode.ASSISTED, status=SetupStatus.READY, draft=None,
             )
 

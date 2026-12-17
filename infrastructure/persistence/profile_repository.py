@@ -165,6 +165,14 @@ def _validate_registry(data):
 
 
 class _RegistryStore(JsonRepository):
+    publication = None
+
+    def _publish(self, temp, path):
+        if self.publication and path == self.path:
+            with self.publication():
+                return super()._publish(temp, path)
+        return super()._publish(temp, path)
+
     def _prepare_recovery(self, value, raw):
         # A fresh ID also prevents confirmation with a revision from an earlier recovery.
         restored = self.validate(dict(value, schema_version=2, recovery_id=str(uuid4())))
@@ -180,11 +188,13 @@ class ProfileRegistry:
 
 
 class ProfileRepository:
-    def __init__(self, storage_root=None):
+    def __init__(self, storage_root=None, *, publication=None):
         self.paths = StoragePaths(storage_root)
         self._store = _RegistryStore(
             self.paths.root / "profiles" / "registry.json", self.paths.root, _validate_registry,
         )
+
+        self._store.publication = publication
 
     def load(self):
         data, revision = self._store.load()

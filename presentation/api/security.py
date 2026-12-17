@@ -1,9 +1,26 @@
 """Restrict the local ASGI boundary before dispatch, including simple requests."""
 import json
+import re
 from pathlib import PurePosixPath
 from starlette.responses import JSONResponse
 
 HOST = "127.0.0.1:8765"
+
+
+PROFILE = r"/api/profiles/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+NAME_BODY = re.compile(r"/api/profiles|" + PROFILE + "/rename")
+BODY = re.compile(
+    r"/api/(?:adaptation/enabled|history/(?:page|detail)|profiles/selection)|"
+    + PROFILE + r"/(?:enabled|manual|channels|capture|assisted/(?:begin|channels|voice|limb|pose|verify|confirm|cancel))"
+)
+ENGINE = {"status", "session", "system", "adaptation", "devices", "fatigue", "commands", "history"}
+
+
+def unique_fields(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Repeated field")
+    return result
 
 
 class Boundary:
@@ -59,13 +76,20 @@ class Boundary:
                                         ("POST", "/api/exchange")}
             if not public and not (method == "OPTIONS" and self.development) and not self.control.valid(headers.get("authorization", "")):
                 return await reject(401)
+            family = path.split("/")[2] if path.startswith("/api/") else ""
+            if ((family == "profiles" and self.control.scope != "administration")
+                    or (family in ENGINE and self.control.scope != "engine")):
+                return await reject(403)
+            # 120 supplementary characters can occupy 1440 bytes as surrogate escapes.
+            name_body = method == "POST" and NAME_BODY.fullmatch(path)
+            limit = 2048 if name_body else 1024
             data = bytearray()
             while True:
                 chunk = await receive()
                 if chunk["type"] == "http.disconnect":
                     return
                 data.extend(chunk.get("body", b""))
-                if len(data) > 1024:
+                if len(data) > limit:
                     return await reject(413)
                 if not chunk.get("more_body"):
                     break
@@ -73,13 +97,16 @@ class Boundary:
                 if method != "POST" or headers.get("content-type", "").split(";")[0] != "application/json":
                     return await reject(415)
                 try:
-                    payload = json.loads(data.decode("utf8"))
+                    payload = json.loads(data.decode("utf8"), object_pairs_hook=unique_fields)
                 except (ValueError, RecursionError):
                     return await reject(400)
                 if path == "/api/exchange":
                     if not isinstance(payload, dict) or set(payload) != {"proof", "code"}:
                         return await reject(400)
                     scope.setdefault("state", {})["exchange"] = payload
+                elif name_body or BODY.fullmatch(path):
+                    if not isinstance(payload, dict):
+                        return await reject(400)
                 elif payload != {}:
                     return await reject(400)
             elif path == "/api/exchange":

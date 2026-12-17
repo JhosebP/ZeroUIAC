@@ -1,4 +1,6 @@
 from copy import deepcopy
+from dataclasses import asdict
+from application.interaction.system_mode_manager import UnsafeSystemStateError
 
 
 class ZeroUIApplicationFacade:
@@ -85,6 +87,28 @@ class ZeroUIApplicationFacade:
         if self._adaptive_runtime is None:
             raise RuntimeError("Adaptación no disponible")
         return self._adaptive_runtime.set_adaptation_enabled(enabled)
+
+    def session_signals(self):
+        return self._session_manager.signal_snapshot()
+
+    def dashboard_safety(self, enabled=None):
+        mode = self._system_mode_manager
+        with mode.processing() as active:
+            status = self.adaptation_safety()
+            if enabled is not None:
+                if (not mode.boundary.permits() or status.get("blocked")
+                        or not status.get("policy_configured")):
+                    raise UnsafeSystemStateError("Unavailable")
+                if enabled and not active:
+                    raise RuntimeError("Suspended")
+                status = self.set_adaptation_enabled(enabled)
+                if status.get("blocked") or not mode.boundary.permits():
+                    raise UnsafeSystemStateError("Unavailable")
+            values = None if status.get("blocked") else {
+                "factors": asdict(self._adaptive_parameters_manager.snapshot()),
+                "weights": self._adaptive_channel_weights.snapshot().as_dict(),
+            }
+            return status, values
 
     def get_commands(self):
         return deepcopy(self._command_catalog_provider())

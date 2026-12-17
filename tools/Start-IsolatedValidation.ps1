@@ -1,6 +1,6 @@
 # One fresh storage root per run. Never seed an existing location.
 [CmdletBinding()]
-param([switch]$PrepareOnly)
+param([switch]$PrepareOnly, [switch]$Launcher)
 
 $ErrorActionPreference = 'Stop'
 $original = $env:LOCALAPPDATA
@@ -40,7 +40,12 @@ print("Calibracion inicial y aprendizaje vacio verificados.")
 '@ | & $python -B - $folder
     if ($LASTEXITCODE -ne 0) { throw "Fallo la preparacion del almacenamiento." }
     if (-not $PrepareOnly) {
-        & $python -B main.py --unassigned
+        if ($Launcher) {
+            & $python -B launcher.py
+        }
+        else {
+            & $python -B main.py --unassigned
+        }
         Write-Host "Codigo de salida: $LASTEXITCODE"
     }
 }

@@ -117,6 +117,23 @@ class SessionPersistence:
         data, _ = self._repository(session_id).load()
         return data
 
+    def _assert_context(self, owner, directory):
+        paths = StoragePaths(self._root)
+        expected = paths.profile_root(owner) if owner else paths.unassigned
+        if directory != expected or self.base_directory != expected / "sessions":
+            raise InvalidDocument("Session context mismatch.")
+
+    def closed_ids(self, owner, directory):
+        self._assert_context(owner, directory)
+        return self.list_session_ids()
+
+    def read_closed(self, session_id, owner, directory):
+        self._assert_context(owner, directory)
+        data = self._repository(session_id).read_source()
+        if data is not None and data.get("profile_id") != (str(owner) if owner else None):
+            raise InvalidDocument("Session owner mismatch.")
+        return data
+
     def list_session_ids(self):
         return [
             path.stem for path in self._repository("listing").list_documents()

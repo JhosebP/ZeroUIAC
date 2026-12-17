@@ -339,6 +339,8 @@ def build_local_api(
     commands_presenter,
     adaptive_runtime,
     control=None,
+    context=None,
+    consent=None,
 ):
     """Compose the API facade from the exact instances used by the motor."""
     facade = ZeroUIApplicationFacade(
@@ -353,6 +355,8 @@ def build_local_api(
         command_catalog_provider=get_command_catalog,
         adaptive_runtime=adaptive_runtime,
     )
+    if context is not None:
+        return facade, create_app(facade, control=control, context=context, consent=consent)
     return facade, create_app(facade, control=control) if control else create_app(facade)
 
 
@@ -367,7 +371,7 @@ def main(*, unassigned=False):
         return 1
     lifecycle = ProfileLifecycle(paths.root)
     try:
-        with lifecycle.motor() as mark_safety:
+        with lifecycle.exclusive_context(), lifecycle.motor() as mark_safety:
             tracker = InteractionOutcomeTracker()
             with execution_context(paths, lifecycle, unassigned, tracker) as context:
                 return _run_engine(mark_safety, context, paths, tracker)
@@ -739,7 +743,7 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
     api_server = None
     try:
         api_facade, api_app = build_local_api(
-            control=resources.consent.control,
+            control=resources.consent.control, context=context, consent=resources.consent,
             system_mode_manager=system_mode_manager,
             session_manager=session_manager,
             adaptive_parameters_manager=adaptive_parameters_manager,

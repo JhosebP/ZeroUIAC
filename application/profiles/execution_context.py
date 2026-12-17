@@ -39,6 +39,8 @@ class _ActiveCalibration:
             profile = registry.profiles[self.key]
             registry.profiles[self.key] = replace(
                 profile, calibration=calibration,
+                draft=(profile.draft.after_calibration(profile.calibration, calibration)
+                       if profile.draft else None),
                 updated_at=max(profile.updated_at, datetime.now(timezone.utc)),
             )
             self.revision = self.repository.save(registry)
@@ -78,6 +80,7 @@ class ExecutionContext:
     channels: frozenset[Channel]
     calibration: CalibrationService
     sessions: SessionPersistence
+    profile_name: str | None = None
 
     @property
     def mode(self):
@@ -110,7 +113,8 @@ def execution_context(paths, lifecycle, unassigned, tracker):
             raise StorageConflict("Ya existe la sesión.")
         active = config = _ActiveCalibration(repository, registry)
     try:
-        yield ExecutionContext(key, session_id, directory, channels, CalibrationService(config), sessions)
+        yield ExecutionContext(key, session_id, directory, channels, CalibrationService(config), sessions,
+                               profile.name if key is not None else None)
     finally:
         if active is not None:
             active.close()

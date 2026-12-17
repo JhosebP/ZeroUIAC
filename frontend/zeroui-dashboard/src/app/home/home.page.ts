@@ -1,16 +1,16 @@
+import { IndicatorsComponent } from './indicators.component';
+import { RouterLink } from '@angular/router';
+import { DestroyRef, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subject, takeUntil } from 'rxjs';
 import { ControlService } from '../core/services/control.service';
 import {
   Component,
   effect,
-  OnDestroy,
   signal
 } from '@angular/core';
 
 import {
-  IonHeader,
-  IonToolbar,
-  IonTitle,
-  IonContent,
   IonButton,
   IonCard,
   IonCardHeader,
@@ -46,10 +46,8 @@ import {
   standalone: true,
 
   imports: [
-    IonHeader,
-    IonToolbar,
-    IonTitle,
-    IonContent,
+    IndicatorsComponent,
+    RouterLink,
     IonButton,
     IonCard,
     IonCardHeader,
@@ -58,7 +56,9 @@ import {
     IonSpinner
   ]
 })
-export class HomePage implements OnDestroy {
+export class HomePage {
+  private destroyRef = inject(DestroyRef);
+  private refresh = new Subject<void>();
 
   // ==============================
   // ESTADO GENERAL
@@ -94,7 +94,7 @@ export class HomePage implements OnDestroy {
 
   constructor(private zeroUiApi: ZeroUiApiService, public control: ControlService) {
     effect(cleanup => {
-      if (this.control.authorized()) {
+      if (this.control.context()?.scope === 'engine') {
         this.refreshDashboard();
         const timer = setInterval(() => this.refreshDashboard(false), 5000);
         cleanup(() => clearInterval(timer));
@@ -112,15 +112,14 @@ export class HomePage implements OnDestroy {
     });
   }
 
-  ngOnDestroy(): void {
-    this.control.clear();
-  }
+
 
   refreshDashboard(
     showLoading: boolean = true
   ): void {
 
-    if (!this.control.authorized()) return;
+    if (this.control.context()?.scope !== 'engine') return;
+    this.refresh.next();
     this.loadStatus(showLoading);
 
     this.loadAdaptation();
@@ -148,6 +147,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .getSystemStatus()
+      .pipe(takeUntil(this.refresh), takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: (status) => {
@@ -187,6 +187,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .getAdaptationState()
+      .pipe(takeUntil(this.refresh), takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: (adaptation) => {
@@ -216,6 +217,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .getSessionMetrics()
+      .pipe(takeUntil(this.refresh), takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: (session) => {
@@ -243,6 +245,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .getCommands()
+      .pipe(takeUntil(this.refresh), takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: (commands) => {
@@ -274,6 +277,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .suspendSystem()
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: () => {
@@ -315,6 +319,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .activateSystem()
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: () => {
@@ -356,6 +361,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .showCommands()
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: () => {
@@ -397,6 +403,7 @@ export class HomePage implements OnDestroy {
 
     this.zeroUiApi
       .hideCommands()
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
 
         next: () => {

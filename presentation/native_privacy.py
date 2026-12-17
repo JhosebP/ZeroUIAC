@@ -4,16 +4,19 @@ from threading import Event, Thread
 from application.security.consent import Consent
 
 
-def _panel(control, stop, ready, consent=None):
+def _panel(control, stop, ready, consent=None, *, capture=None):
     import tkinter as tk
     from tkinter import ttk, messagebox
 
     root = tk.Tk()
-    timer = None
+    timer = preview = None
     callback_failed = False
     try:
         root.title("ZeroUI-AC · Privacidad local")
         root.withdraw()
+        admin = control.scope == "administration"
+        if admin:
+            root.title("ZeroUI-AC · Administración de perfiles")
         if consent:
             reasons = {
                 "microphone": "Micrófono para comandos, reactivación y dictado en la ventana activa.",
@@ -29,13 +32,17 @@ def _panel(control, stop, ready, consent=None):
             if not consent.request(ask):
                 return
 
+        if admin:
+            ttk.Label(root, text="Aprobar permite consultar y editar todos los perfiles locales.\n"
+                      "Motor detenido. Cierra este panel para volver al inicio.", padding=10).pack()
+        ttk.Label(root, text="Panel web local · http://127.0.0.1:8765/", padding=8).pack()
         info = ttk.Label(root, padding=10)
         info.pack()
         shown = [None]
 
         def button(label, fn):
             widget = ttk.Button(root, text=label, command=fn)
-            widget.pack(fill="x")
+            widget.pack(fill="x", pady=4, ipady=12)
             widget.bind("<Return>", lambda event: event.widget.invoke())
             return widget
 
@@ -49,6 +56,11 @@ def _panel(control, stop, ready, consent=None):
                 control.revoke(close=True)
             root.quit()
 
+        def open_dashboard():
+            import webbrowser
+            webbrowser.open("http://127.0.0.1:8765/")
+
+        button("Abrir panel web local", open_dashboard)
         button("Abrir o renovar vinculación (60 s)", control.open_window)
         approve = button("Aprobar y sustituir sesión si existe", lambda: decide(True))
         button("Rechazar solicitud", lambda: decide(False))
@@ -56,12 +68,31 @@ def _panel(control, stop, ready, consent=None):
         button("Retirar permisos y salir" if consent else "Cerrar vinculación", leave).focus_set()
         root.protocol("WM_DELETE_WINDOW", leave)
 
+        def ask_camera(name):
+            # Only on the Tk owner, once per request. Do not force keyboard
+            # focus or make the panel permanently topmost.
+            from presentation.neutral_preview import request_attention
+            request_attention(root)
+            approved = messagebox.askyesno("Medir posición neutral",
+                f"Perfil {name}. ¿Autorizas usar solo la cámara para medir tu posición neutral?\n"
+                "Verás una imagen local en directo. No se guardará ni se enviará al navegador. "
+                "Puedes ocultarla o cancelar con Esc. Cierra el panel para retirar el permiso.",
+                parent=root, default="no")
+            return approved and not stop.is_set()
+
         def tick():
-            nonlocal timer
+            nonlocal timer, preview
             timer = None
-            if stop.is_set():
+            if stop.is_set() or (admin and control.closed):
                 root.quit()
                 return
+            if capture:
+                if preview and not preview.refresh():
+                    preview = None
+                ticket = capture.prompt(ask_camera, preview=True)
+                if ticket is not None and capture.preview_current(ticket):
+                    from presentation.neutral_preview import NeutralPreview
+                    preview = NeutralPreview(root, capture, ticket)
             session, phase, code = control.status()
             shown[0] = code if phase == "pending" else None
             approve.configure(state="normal" if shown[0] else "disabled")
@@ -71,8 +102,10 @@ def _panel(control, stop, ready, consent=None):
                     message += "\nInteracción suspendida. Sigue autorizado el procesamiento de sensores."
                 for name, record in consent.snapshot().items():
                     message += f"\n{name} · {record['state']}"
+            if capture and capture.worker and capture.worker.is_alive():
+                message += "\nCámara en medición. Cerrar detiene la captura."
             info.configure(text=message)
-            timer = root.after(150, tick)
+            timer = root.after(60 if preview else 150, tick)
 
         def callback_error(exc_type, value, traceback):
             nonlocal callback_failed
@@ -83,7 +116,8 @@ def _panel(control, stop, ready, consent=None):
         root.deiconify()
         tick()
         ready.set()
-        root.mainloop()
+        if timer is not None:
+            root.mainloop()
         if callback_failed:
             raise RuntimeError("Error de evento del panel de privacidad.")
     finally:
@@ -99,7 +133,12 @@ def _panel(control, stop, ready, consent=None):
                 if timer is not None:
                     root.after_cancel(timer)
             finally:
-                root.destroy()
+                try:
+                    if preview:
+                        preview.cancel()
+                        preview = None
+                finally:
+                    root.destroy()
 
 
 @contextmanager

@@ -1,0 +1,179 @@
+<h1>Perfiles</h1>
+@if (!admin) {
+  <p>Para editar perfiles, cierra el motor y abre Administrar perfiles. Suspender no basta.</p>
+} @else {
+  <p>Los cambios se aplican en el próximo inicio. El motor debe estar detenido.</p>
+  <p role="status" aria-atomic="true">{{ message() }} {{ busy() ? 'En curso…' : '' }}</p>
+  @if (error()) { <p id="profile-error" role="alert" tabindex="-1">{{ error() }}</p> }
+  <button class="secondary" [disabled]="busy()" (click)="load()">Actualizar lista</button>
+  @if (catalog(); as cat) {
+    @if (cat.selection_uncertain) {
+      <p role="alert">Catálogo recuperado. Confirma un perfil listo o el uso del histórico para desbloquear el inicio.</p>
+    } @else if (!cat.selected_id) {
+      <p>Próximo inicio sin perfil. Se utilizará el histórico.</p>
+    }
+    <section class="sheet">
+      <h2 id="list-title" tabindex="-1">Seleccionar o editar</h2>
+      <div class="actions">
+        @for (p of cat.profiles; track p.id) {
+          <button [disabled]="busy()" (click)="load(p.id)">
+            {{ p.name }} · {{ !p.enabled ? 'Deshabilitado' : p.status === 'ready' ? 'Listo' : 'Pendiente' }}
+            {{ p.id === cat.selected_id && !cat.selection_uncertain ? ' · Seleccionado' : '' }}
+            {{ p.has_draft ? ' · Borrador' : '' }}
+          </button>
+        } @empty { <p>No hay perfiles todavía.</p> }
+        <button class="secondary" [disabled]="busy()" (click)="select(null)">Usar histórico sin perfil</button>
+      </div>
+    </section>
+
+    @if (detail(); as d) {
+      <section class="sheet">
+        <h2 id="profile-title" tabindex="-1">{{ d.profile.name }}</h2>
+        <p>Modo {{ d.profile.mode === "assisted" ? "paso a paso" : "manual" }} · {{ d.profile.status === "ready" ? "listo" : "pendiente de configurar" }}</p>
+        <label>Nombre del perfil<input id="rename" [attr.aria-invalid]="invalid() === 'rename' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'rename' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('rename')" [(ngModel)]="rename"></label>
+        <div class="actions">
+          <button [disabled]="busy() || !rename.trim()" (click)="save('/'+d.profile.id+'/rename',{name:rename})">Renombrar</button>
+          <button class="secondary" [disabled]="busy()" (click)="toggle(d)">{{ d.profile.enabled ? 'Deshabilitar' : 'Habilitar' }}</button>
+          <button [disabled]="busy() || !d.profile.enabled || d.profile.status !== 'ready'" (click)="select(d.profile.id)">Usar en el próximo inicio</button>
+        </div>
+        @if (d.draft; as draft) {
+          <h3>Configuración paso a paso</h3>
+          <p>Guardamos cada paso en un borrador. El motor solo utilizará valores confirmados.</p>
+          @if (draft.pending[0] === 'channels') {
+            <h4 tabindex="-1" data-step>Elige las modalidades que puedes utilizar</h4>
+            <p>Voz incluida para suspender y reactivar. Esta elección no abre dispositivos.</p>
+            <div class="actions">
+              <label><input type="checkbox" [(ngModel)]="head">Cabeza</label>
+              <label><input type="checkbox" [(ngModel)]="limb">Extremidad y gestos</label>
+              <button [disabled]="busy()" (click)="step(d,'channels',{available:channels,selected:channels})">Continuar</button>
+            </div>
+          } @else {
+            <p>Voz {{ draft.channels.includes('head') ? ' · Cabeza' : '' }} {{ draft.channels.includes('limb') ? ' · Extremidad' : '' }}</p>
+            @switch (draft.pending[0]) {
+              @case ('neutral') {
+                <h4 tabindex="-1" data-step>Posición neutral</h4>
+                <p>Mira al frente. La ventana nativa pedirá permiso solo para la cámara.</p>
+              }
+              @case ('limb') {
+                <h4 tabindex="-1" data-step>Elegir lateralidad</h4>
+                <label>Extremidad<select [(ngModel)]="draft.settings.selected_limb"><option>izquierda</option><option>derecha</option></select></label>
+                <button [disabled]="busy()" (click)="step(d,'limb',{lateralidad:draft.settings.selected_limb})">Guardar lateralidad</button>
+              }
+              @case ('voice') {
+                <h4 tabindex="-1" data-step>Configurar voz</h4>
+                <div class="fields">
+                  <label>Ganancia de micrófono<input type="number" step="any" id="gain" [attr.aria-invalid]="invalid() === 'gain' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'gain' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('gain')" [(ngModel)]="draft.settings.microphone_gain"></label>
+                  <label>Frecuencia (Hz)<input type="number" min="1" id="rate" [attr.aria-invalid]="invalid() === 'rate' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'rate' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('rate')" [(ngModel)]="draft.settings.microphone_sample_rate"></label>
+                </div>
+                <button [disabled]="busy()" (click)="step(d,'voice',{gain:draft.settings.microphone_gain,sample_rate:draft.settings.microphone_sample_rate})">Guardar voz</button>
+              }
+              @default {
+                <h4 tabindex="-1" data-step>Revisar los valores</h4>
+                <p>Ganancia {{ draft.settings.microphone_gain }} · {{ draft.settings.microphone_sample_rate }} Hz</p>
+                @if (draft.channels.includes('limb')) { <p>Extremidad {{ draft.settings.selected_limb }}</p> }
+                @if (draft.channels.includes('head')) {
+                  <p>Neutral registrada · Sensibilidad {{ draft.settings.sensitivity_x }} / {{ draft.settings.sensitivity_y }} · Zona muerta {{ draft.settings.dead_zone }}</p>
+                }
+                @if (draft.review_fields.length) {
+                  <p>El borrador contiene valores distintos de los vigentes. Si recalibraste durante el uso, conserva la medición vigente. Revisa cada diferencia antes de confirmar.</p>
+                  @if (!draft.pending.length) {
+                    <div class="fields">
+                      @for (field of draft.review_fields; track field) {
+                        <label>{{ labels[field] }}
+                          <select [id]="'review-' + field" [(ngModel)]="resolutions[field]" (ngModelChange)="resetError('review-' + field)"
+                            [attr.aria-invalid]="invalid() === 'review-' + field ? 'true' : null"
+                            [attr.aria-describedby]="invalid() === 'review-' + field ? 'profile-error' : null">
+                            <option [ngValue]="undefined">Elige qué conservar</option>
+                            <option value="current">Conservar vigente · {{ display(d,field,true) }}</option>
+                            <option value="draft">Aplicar borrador · {{ display(d,field,false) }}</option>
+                          </select>
+                        </label>
+                      }
+                    </div>
+                  }
+                }
+                <p>La verificación comprueba los pasos del formulario. No evalúa el rendimiento físico.</p>
+                @if (draft.pending.length) {
+                  <button [disabled]="busy() || !!neutralRef" (click)="step(d,'verify')">Verificar pasos</button>
+                } @else {
+                  <button [disabled]="busy() || !!neutralRef" (click)="step(d,'confirm')">Confirmar configuración</button>
+                }
+              }
+            }
+            @if (draft.channels.includes('head')) {
+              <div class="actions">
+                <button id="measure" [disabled]="busy() || releaseUnknown" (click)="measure(d)">Medir posición neutral</button>
+                <button id="save-measurement" [disabled]="busy() || !neutralRef" (click)="step(d,'pose',{reference:neutralRef})">Guardar medición en borrador</button>
+              </div>
+            }
+            <details>
+              <summary>Volver a elegir modalidades</summary>
+              <p>Repetirás la confirmación de voz y lateralidad.</p>
+              <div class="actions">
+                <label><input type="checkbox" [(ngModel)]="head">Cabeza</label>
+                <label><input type="checkbox" [(ngModel)]="limb">Extremidad y gestos</label>
+                <button [disabled]="busy()" (click)="step(d,'channels',{available:channels,selected:channels})">Actualizar pasos</button>
+              </div>
+            </details>
+          }
+          <div class="actions">
+            <button class="secondary" [disabled]="busy()" (click)="load()">Salir y conservar borrador</button>
+            <button class="secondary" [disabled]="busy()" (click)="step(d,'cancel')">Descartar borrador</button>
+          </div>
+        } @else {
+        <button [disabled]="busy()" (click)="step(d,'begin')">Configurar paso a paso</button>
+        <h3>Configuración manual</h3>
+        <p>La voz es necesaria para suspender y reactivar. Los permisos se solicitan al iniciar.</p>
+        <div class="actions">
+          <label><input type="checkbox" [(ngModel)]="head">Cabeza</label>
+          <label><input type="checkbox" [(ngModel)]="limb">Extremidad y gestos</label>
+        </div>
+        <div class="fields">
+          @if (head) {
+            <label>Sensibilidad horizontal<input type="number" step="any" id="sensitivity_x" [attr.aria-invalid]="invalid() === 'sensitivity_x' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'sensitivity_x' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('sensitivity_x')" [(ngModel)]="d.settings.sensitivity_x"></label>
+            <label>Sensibilidad vertical<input type="number" step="any" id="sensitivity_y" [attr.aria-invalid]="invalid() === 'sensitivity_y' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'sensitivity_y' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('sensitivity_y')" [(ngModel)]="d.settings.sensitivity_y"></label>
+            <label>Zona muerta<input type="number" min="0" step="any" id="dead_zone" [attr.aria-invalid]="invalid() === 'dead_zone' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'dead_zone' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('dead_zone')" [(ngModel)]="d.settings.dead_zone"></label>
+          }
+          @if (limb) {
+            <label>Extremidad<select [(ngModel)]="d.settings.selected_limb"><option>izquierda</option><option>derecha</option></select></label>
+          }
+          <label>Ganancia de micrófono<input type="number" step="any" id="gain" [attr.aria-invalid]="invalid() === 'gain' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'gain' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('gain')" [(ngModel)]="d.settings.microphone_gain"></label>
+          <label>Frecuencia de muestreo (Hz)<input type="number" min="1" id="rate" [attr.aria-invalid]="invalid() === 'rate' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'rate' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('rate')" [(ngModel)]="d.settings.microphone_sample_rate"></label>
+        </div>
+        @if (head) {
+          <p>{{ neutralRef ? 'Nueva medición pendiente de guardar' : d.neutral_recorded ? 'Posición neutral registrada' : 'Falta medir la posición neutral' }}</p>
+          <button id="measure" [disabled]="busy() || releaseUnknown" (click)="measure(d)">Medir posición neutral</button>
+        }
+        <div class="actions"><button id="save-measurement" [disabled]="busy()" (click)="manual(d)">Guardar configuración manual</button></div>
+        }
+      </section>
+    }
+
+    <section class="sheet">
+      <h2>Crear perfil</h2>
+      <div class="fields">
+        <label>Nombre nuevo<input id="new-name" [attr.aria-invalid]="invalid() === 'new-name' ? 'true' : null"
+                    [attr.aria-describedby]="invalid() === 'new-name' ? 'profile-error' : null"
+                    (ngModelChange)="resetError('new-name')" [(ngModel)]="name"></label>
+        <label>Configuración<select [(ngModel)]="mode"><option value="manual">Manual</option><option value="assisted">Paso a paso</option></select></label>
+      </div>
+      <div class="actions"><button [disabled]="busy() || !name.trim()" (click)="save('',{ name, mode })">Crear perfil</button></div>
+    </section>
+  }
+}

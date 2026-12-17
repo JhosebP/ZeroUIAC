@@ -25,6 +25,8 @@ describe('HomePage', () => {
     component.control.exchange();
     http.expectOne('/api/exchange').flush({token: 'temporary'});
     fixture.detectChanges();
+    http.expectOne('/api/context').flush({scope: 'engine', mode: 'unassigned', channels: [], capabilities: []});
+    fixture.detectChanges();
     const reads = http.match(r => r.method === 'GET');
     expect(reads.length).toBe(4);
     reads.forEach(req => expect(req.request.headers.get('Authorization')).toBe('Bearer temporary'));

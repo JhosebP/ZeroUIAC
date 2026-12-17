@@ -7,7 +7,12 @@ from application.security.boundary import RunBoundary
 
 
 class Control:
-    def __init__(self, context, clock=time.monotonic, *, boundary=None):
+    def __init__(self, context, clock=time.monotonic, *, boundary=None, scope="engine"):
+        if scope not in ("engine", "administration"):
+            raise ValueError("Invalid authority")
+        self.scope = scope
+        self.grant_id = 0
+        self.on_grant_change = None
         self.context = context
         self.clock = clock
         self.lock = threading.RLock()
@@ -86,6 +91,9 @@ class Control:
                 return 202, {}
             self.phase, self._proof = "consumed", None
             self.session = "active"
+            self.grant_id += 1
+            if self.on_grant_change:
+                self.on_grant_change()
             self._bearer = secrets.token_urlsafe(32)
             return 200, {"token": self._bearer}
 
@@ -96,6 +104,9 @@ class Control:
 
     def revoke(self, *, close=False):
         with self.lock:
+            self.grant_id += 1
+            if self.on_grant_change:
+                self.on_grant_change()
             self._closed |= close
             self.session, self.phase = "revoked", "idle"
             self._bearer = self._proof = self.code = None

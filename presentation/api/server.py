@@ -105,7 +105,9 @@ class LocalApiServer:
         if control is not None:
             control.revoke(close=True)
         if thread is not None and thread is not threading.current_thread():
-            thread.join()
+            thread.join(timeout=8)
+            if thread.is_alive():
+                raise RuntimeError("API local sin confirmar cierre")
 
         with self._lock:
             if thread is self._thread and (thread is None or not thread.is_alive()):

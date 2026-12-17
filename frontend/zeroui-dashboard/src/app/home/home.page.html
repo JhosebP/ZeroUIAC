@@ -1,22 +1,10 @@
-<ion-header>
-  <ion-toolbar>
-    <ion-title>ZeroUI-AC</ion-title>
-  </ion-toolbar>
-</ion-header>
-
-<ion-content class="ion-padding">
-
-  <section aria-label="Control local">
-    <p role="status">{{ control.message() }} {{ control.code() }}</p>
-    @if (control.authorized()) {
-      <ion-button [disabled]="control.busy()" (click)="control.revoke()">Desvincular</ion-button>
-    } @else if (control.code()) {
-      <ion-button [disabled]="control.busy()" (click)="control.exchange()">Completar vinculación</ion-button>
-    } @else {
-      <ion-button [disabled]="control.busy()" (click)="control.request()">Solicitar vinculación</ion-button>
-    }
+@if (control.context()?.scope === 'administration') {
+  <section class="sheet">
+    <h1>Administrar perfiles</h1>
+    <p>Motor detenido. Configura un perfil y selecciona cuál usar en el próximo inicio.</p>
+    <a class="primary" routerLink="/profiles">Abrir perfiles</a>
   </section>
-  @if (control.authorized()) {
+} @else if (control.authorized()) {
   <div class="dashboard">
 
     <div class="dashboard-header">
@@ -407,6 +395,7 @@
 
   <div class="dashboard-column">
 
+    <app-indicators [active]="status()?.active === true" />
     @if (adaptation(); as adaptationState) {
 
       <ion-card class="adaptation-card">
@@ -414,7 +403,7 @@
         <ion-card-header>
         
           <ion-card-title>
-            Adaptación inteligente
+            Valores aplicados y aprendizaje
           </ion-card-title>
         
         </ion-card-header>
@@ -579,7 +568,7 @@
               <strong>
               
                 {{
-                  adaptationState.last_reward !== null
+                  adaptationState.last_reward != null
                     ? adaptationState.last_reward.toFixed(3)
                     : 'Sin datos'
                 }}
@@ -771,4 +760,3 @@
 </div>
 
   }
-</ion-content>

@@ -21,8 +21,15 @@ class ProfileLifecycle:
 
     def __init__(self, storage_root=None):
         root = StoragePaths(storage_root).root
+        self._context_lease = JsonRepository(root / "profiles" / "execution-context-lease", root, _validate_runtime_state)
         self._lease = JsonRepository(root / "profiles" / "motor-lease", root, _validate_runtime_state)
         self._marker = JsonRepository(root / "profiles" / "motor-state.json", root, _validate_runtime_state)
+
+    @contextmanager
+    def exclusive_context(self):
+        """Exclude independent administrative and engine entry points."""
+        with self._context_lease.exclusive(wait=False):
+            yield
 
     @contextmanager
     def stopped(self):
