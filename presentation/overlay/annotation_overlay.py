@@ -1,8 +1,10 @@
 import ctypes
 import math
+import sys
 import threading
 import time
 import tkinter as tk
+from collections import deque
 
 import pyautogui
 
@@ -76,6 +78,7 @@ class AnnotationOverlay:
         )
 
         self._thread = None
+        self._phases = deque(maxlen=32)
 
         self._stop_event = (
             threading.Event()
@@ -350,6 +353,55 @@ class AnnotationOverlay:
             feedback_type="error"
         )
 
+    def _phase(self, name):
+        # No UI calls, logging or locks on the callback path.
+        try:
+            self._phases.append((time.monotonic(), name))
+        except Exception:
+            pass
+
+    def shutdown_diagnostic(self):
+        """Only fixed phase labels and allowlisted function names leave memory."""
+        try:
+            worker = self._thread
+            if worker is None or not worker.is_alive():
+                return None
+            history = tuple(self._phases)
+            if not history:
+                return None
+            stamp, phase = history[-1]
+            age = time.monotonic() - stamp
+            message = f"ZeroUI-Overlay: {phase} hace {age:.2f} s"
+            if len(history) > 1:
+                message += " · previas " + " → ".join(p for _, p in history[-5:-1])
+        except Exception:
+            return None
+        frame = None
+        try:
+            allowed = {"_run", "_tick", "_tick_with_state", "_finish_loop",
+                       "_destroy_window", "processing", "mainloop", "quit",
+                       "destroy", "after_cancel", "wait", "_callback_error"}
+            frame = sys._current_frames().get(worker.ident)
+            names = []
+            for _ in range(24):
+                if frame is None:
+                    break
+                name = frame.f_code.co_name
+                if name in allowed:
+                    names.append(name)
+                frame = frame.f_back
+            if names and "_run" in names and worker.is_alive():
+                message += " · " + " ← ".join(names)
+        except Exception:
+            pass
+        finally:
+            del frame
+        return message
+
+    def observe_termination(self, worker):
+        if worker is self._thread and not worker.is_alive():
+            self._phase("trabajador terminado")
+
     def start(self):
         """
         Inicia el overlay en su
@@ -365,6 +417,8 @@ class AnnotationOverlay:
 
         self._cleanup_failed = False
         self._stop_event.clear()
+        self._phases.clear()
+        self._phase("inicio")
 
         self._thread = (
             threading.Thread(
@@ -383,34 +437,29 @@ class AnnotationOverlay:
         desde su propio hilo.
         """
 
+        if not self._stop_event.is_set():
+            self._phase("cierre solicitado")
         self._stop_event.set()
 
         thread = self._thread
 
-        if (
-            thread is not None
-            and thread.is_alive()
-        ):
+        # Like EngineResources, avoid an interrupted join on Windows.
+        if thread is threading.current_thread():
+            return  # The owner will consume the request on its next tick.
+        deadline = time.monotonic() + 3
+        pause = threading.Event()
+        while thread is not None and thread.is_alive():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # EngineResources retains the handle and keeps waiting.
+                raise RuntimeError("Cierre del overlay sin confirmar. Trabajador activo.")
+            pause.wait(min(0.02, remaining))
 
-            thread.join(
-                timeout=3
-            )
-
-        if (
-            thread is not None
-            and thread.is_alive()
-        ):
-
-            print(
-                "ADVERTENCIA: el overlay "
-                "no finalizó completamente."
-            )
-
-        else:
-
-            self._thread = None
-            if self._cleanup_failed:
-                raise RuntimeError("Cierre del overlay sin confirmar.")
+        if thread is not None:
+            self._phase("trabajador terminado")
+        self._thread = None
+        if self._cleanup_failed:
+            raise RuntimeError("Cierre del overlay sin confirmar.")
 
     def _make_click_through(self):
         """
@@ -678,36 +727,62 @@ class AnnotationOverlay:
                 self._tick
             )
 
+            self._phase("entrada a mainloop")
             self._root.mainloop()
+            self._phase("retorno de mainloop")
 
         except Exception as error:
             print("ERROR EN OVERLAY:", type(error).__name__)
         finally:
-            # Only the thread that created the interpreter may tear it down.
+            self._destroy_window()
+            self._phase("salida de _run")
+
+    def _destroy_window(self):
+        # Owner only. Also covers partial startup and an early mainloop exit.
+        root, timer = self._root, self._timer
+        self._root = self._canvas = self._timer = None
+        if root is None:
+            return
+        try:
             try:
-                if self._root is not None:
-                    try:
-                        if self._timer is not None:
-                            self._root.after_cancel(self._timer)
-                    finally:
-                        self._root.destroy()
-            except tk.TclError:
-                self._cleanup_failed = True
+                if timer is not None:
+                    self._phase("cancelación del temporizador")
+                    root.after_cancel(timer)
             finally:
-                self._timer = None
-                self._canvas = None
-                self._root = None
+                self._phase("inicio de destroy")
+                root.destroy()
+                self._phase("fin de destroy")
+        except Exception as error:
+            self._cleanup_failed = True
+            self._phase("fallo de limpieza")
+            print("ERROR DE CIERRE EN OVERLAY:", type(error).__name__)
+
+    def _finish_loop(self):
+        # Do not depend on mainloop returning from quit before destroying Tk.
+        if self._root is not None:
+            try:
+                self._phase("solicitud de quit")
+                self._root.quit()
+            finally:
+                self._destroy_window()
 
     def _callback_error(self, exc_type, value, traceback):
         # Do not let Tk retain UI frames in sys.last_traceback.
-        self._root.quit()
+        self._finish_loop()
         print("ERROR EN OVERLAY:", exc_type.__name__)
 
     def _tick(self):
+        self._phase("entrada al callback")
         self._timer = None
+        if self._stop_event.is_set():
+            self._finish_loop()
+            return
         if self.system_mode_manager is not None:
+            self._phase("espera de processing")
             with self.system_mode_manager.processing() as active:
+                self._phase("entrada a processing")
                 self._tick_with_state(active)
+            self._phase("salida de processing")
         else:
             self._tick_with_state(True)
 
@@ -720,14 +795,6 @@ class AnnotationOverlay:
         - limpieza;
         - retroalimentación visual.
         """
-
-        if self._stop_event.is_set():
-
-            if self._root is not None:
-
-                self._root.quit()
-
-            return
 
         with self._lock:
 

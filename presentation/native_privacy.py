@@ -4,9 +4,31 @@ from threading import Event, Thread
 from application.security.consent import Consent
 
 
+def _ask_permission(root, title, message):
+    """Called synchronously by the Tk owner after its attention request."""
+    import tkinter as tk
+    from tkinter import messagebox
+
+    try:
+        previous = root.attributes("-topmost")
+    except (AttributeError, tk.TclError):
+        previous = None  # Keep the existing lift/taskbar fallback.
+    elevate = previous in (0, "0")
+    try:
+        if elevate:
+            root.attributes("-topmost", True)
+            root.update_idletasks()
+        return messagebox.askyesno(title, message, parent=root, default="no") is True
+    finally:
+        # A failed restoration aborts permission and propagates to panel cleanup.
+        if elevate:
+            root.attributes("-topmost", previous)
+
+
 def _panel(control, stop, ready, consent=None, *, capture=None):
     import tkinter as tk
-    from tkinter import ttk, messagebox
+    from tkinter import ttk
+    from presentation.neutral_preview import request_attention
 
     root = tk.Tk()
     timer = preview = None
@@ -17,20 +39,15 @@ def _panel(control, stop, ready, consent=None, *, capture=None):
         admin = control.scope == "administration"
         if admin:
             root.title("ZeroUI-AC · Administración de perfiles")
-        if consent:
-            reasons = {
-                "microphone": "Micrófono para comandos, reactivación y dictado en la ventana activa.",
-                "camera": "Cámara para seguimiento de movimientos y vista previa.",
-            }
+        reasons = {
+            "microphone": "Micrófono para comandos, reactivación y dictado en la ventana activa.",
+            "camera": "Cámara para seguimiento de movimientos y vista previa.",
+        }
 
-            def ask(device):
-                return messagebox.askyesno("Permiso para esta ejecución",
-                    reasons[device] + "\nProcesamiento local incluso en suspensión. "
-                    "Puede retirar el permiso cerrando este panel y finalizar el motor. ¿Autoriza?",
-                    parent=root, default="no")
-
-            if not consent.request(ask):
-                return
+        def ask(device):
+            return _ask_permission(root, "Permiso para esta ejecución",
+                reasons[device] + "\nProcesamiento local incluso en suspensión. "
+                "Puede retirar el permiso cerrando este panel y finalizar el motor. ¿Autoriza?")
 
         if admin:
             ttk.Label(root, text="Aprobar permite consultar y editar todos los perfiles locales.\n"
@@ -71,13 +88,11 @@ def _panel(control, stop, ready, consent=None, *, capture=None):
         def ask_camera(name):
             # Only on the Tk owner, once per request. Do not force keyboard
             # focus or make the panel permanently topmost.
-            from presentation.neutral_preview import request_attention
             request_attention(root)
-            approved = messagebox.askyesno("Medir posición neutral",
+            approved = _ask_permission(root, "Medir posición neutral",
                 f"Perfil {name}. ¿Autorizas usar solo la cámara para medir tu posición neutral?\n"
                 "Verás una imagen local en directo. No se guardará ni se enviará al navegador. "
-                "Puedes ocultarla o cancelar con Esc. Cierra el panel para retirar el permiso.",
-                parent=root, default="no")
+                "Puedes ocultarla o cancelar con Esc. Cierra el panel para retirar el permiso.")
             return approved and not stop.is_set()
 
         def tick():
@@ -113,7 +128,13 @@ def _panel(control, stop, ready, consent=None, *, capture=None):
             root.quit()
 
         root.report_callback_exception = callback_error
-        root.deiconify()
+        if consent:
+            # The owner window is visible before any modal permission dialog.
+            request_attention(root)
+            if not consent.request(ask):
+                return
+        else:
+            root.deiconify()
         tick()
         ready.set()
         if timer is not None:

@@ -233,6 +233,70 @@ def test_attention_only_if_background(monkeypatch):
     root.attributes.assert_not_called()
 
 
+def test_attention_restores_minimized_before_show(monkeypatch):
+    calls = []
+
+    class Root:
+        def state(self, *args):
+            calls.append(("state", args))
+            return "iconic" if not args else None
+
+        def deiconify(self):
+            calls.append(("deiconify",))
+
+        def lift(self):
+            calls.append(("lift",))
+
+    monkeypatch.setattr(native.sys, "platform", "linux")
+    root = Root()
+    native.request_attention(root)
+    assert calls == [("state", ()), ("state", ("normal",)), ("deiconify",), ("lift",)]
+    assert not hasattr(root, "focus_force") and not hasattr(root, "attributes")
+
+
+def test_camera_permission_requests_attention_once_before_dialog(admin, rig, ui, monkeypatch):
+    import tkinter as tk
+    from tkinter import messagebox
+    from presentation.native_privacy import _panel
+
+    key = request(admin)
+    events = []
+    owner = []
+
+    def attention(root):
+        events.append(("attention", threading.get_ident()))
+        assert root is ui.windows[0]
+
+    def topmost(root, option, *value):
+        assert root is ui.windows[0] and option == "-topmost"
+        if value:
+            events.append(("raise" if value[0] else "restore", threading.get_ident()))
+        return 0
+
+    def ask(*args, **kwargs):
+        events.append(("ask", threading.get_ident()))
+        assert kwargs["parent"] is ui.windows[0] and kwargs["default"] == "no"
+        rig.factory.assert_not_called()
+        return False
+
+    monkeypatch.setattr(tk.Tk, "attributes", topmost)
+    monkeypatch.setattr(native, "request_attention", attention)
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    ui.actions.put("tick")
+    ui.actions.put("X")
+    thread = threading.Thread(target=_panel, args=(admin.control, threading.Event(), threading.Event()),
+                              kwargs={"capture": rig.cap})
+    thread.start()
+    owner.append(threading.get_ident())
+    thread.join(4)
+    assert not thread.is_alive()
+    assert [name for name, _ in events] == ["attention", "raise", "ask", "restore"]
+    assert {ident for _, ident in events} == {thread.ident} and thread.ident not in owner
+    assert ui.calls[0][1] == thread.ident
+    rig.factory.assert_not_called()
+    assert rig.cap.asked and rig.cap.worker is None
+
+
 def test_native_consent_default_no(ui, admin, rig, monkeypatch):
     import tkinter as tk
     from tkinter import messagebox

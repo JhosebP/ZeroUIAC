@@ -2,6 +2,7 @@
 from threading import Event
 from uuid import uuid4
 
+from application.profiles.profile_lifecycle import ProfileLifecycle
 from application.profiles.profile_service import ProfileService
 from application.security.control import Control
 from infrastructure.persistence.json_repository import StorageError
@@ -68,14 +69,32 @@ def _administer_locked(paths, profiles):
     return not stop.is_set()
 
 
+def _context_is_released():
+    lifecycle = ProfileLifecycle(StoragePaths().root)
+    try:
+        with lifecycle.exclusive_context(), lifecycle.stopped():
+            return True
+    except (StorageError, RuntimeError):
+        return False
+
+
 def launch():
     while True:
         choice = choose()
         if choice is None:
             return 0
         if choice == "engine":
-            from main import main
-            return main()
+            from main import EXIT_Q, main
+            result = main()
+            status = int(result)
+            if status == 0 and getattr(result, "reason", None) == EXIT_Q:
+                if _context_is_released():
+                    continue
+                from tkinter import messagebox
+                messagebox.showerror("ZeroUI-AC",
+                    "No se pudo confirmar la liberación del contexto. Revise el cierre anterior.")
+                return 1
+            return status
         try:
             if not administer():
                 raise RuntimeError("Server unavailable")

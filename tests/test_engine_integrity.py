@@ -340,6 +340,7 @@ def test_independent_cleanup_for_partial_camera_setup(monkeypatch):
     service._resources = ExitStack()
     service.consent = Mock()
     camera = Mock()
+    camera.isOpened.return_value = False
     camera.set.side_effect = RuntimeError("camera configuration")
     monkeypatch.setattr(vision.cv2, "VideoCapture", Mock(return_value=camera))
     destroy = Mock()

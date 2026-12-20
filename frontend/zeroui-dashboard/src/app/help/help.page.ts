@@ -15,7 +15,8 @@ import { CommandCatalog } from '../core/models/command-catalog.model';
         <p>Di «Zero UI suspender» para detener las acciones o «Zero UI activar» para reanudar.
           Suspender conserva la escucha. Para cambiar de perfil, cierra el motor y abre Administrar perfiles.</p>
         @if (head) { <p>En la vista visual mira al frente unos segundos y pulsa C para la posición neutral. R registra el rango.</p> }
-        <p>Para salir pulsa Q en la vista visual, usa Ctrl+C en la terminal o cierra el panel nativo.</p>
+        <p class="notice">Para retirar permisos y salir, usa el botón «Retirar permisos y salir» del panel nativo.
+          Con Q en la vista visual vuelves al menú si el cierre se confirma. Ctrl+C en la terminal finaliza la ejecución.</p>
       } @else {
         <p>Crea o elige un perfil, guarda la configuración y selecciona un perfil listo.
           Cierra la ventana administrativa y elige Iniciar ZeroUI-AC. Tendrás que volver a autorizar.</p>

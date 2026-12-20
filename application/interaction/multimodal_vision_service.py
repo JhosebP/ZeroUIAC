@@ -172,6 +172,7 @@ class MultimodalVisionService:
 
         self._resources = ExitStack()
         self.face_tracker = self.hand_tracker = None
+        self.exit_requested = False
 
     def open_trackers(self):
         # The owner already registered close() before the first native allocation.
@@ -898,6 +899,8 @@ class MultimodalVisionService:
         def release():
             try:
                 camera.release()
+                if camera.isOpened() is not False:
+                    raise RuntimeError("Camera release unconfirmed")
             except Exception:
                 self.consent.report("camera", "liberación sin confirmar")
                 raise
@@ -991,6 +994,7 @@ class MultimodalVisionService:
             )
 
             if key == ord("q"):
+                self.exit_requested = True
                 break
 
             current_time = (

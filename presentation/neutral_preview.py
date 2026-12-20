@@ -8,6 +8,13 @@ from application.profiles.neutral_capture import PREPARATION_SECONDS
 
 
 def request_attention(root):
+    state = getattr(root, "state", None)
+    if state is not None:
+        try:
+            if state() == "iconic":
+                root.state("normal")
+        except (tk.TclError, AttributeError):
+            pass
     root.deiconify()
     root.lift()
     if sys.platform != "win32" or not hasattr(root, "winfo_id"):

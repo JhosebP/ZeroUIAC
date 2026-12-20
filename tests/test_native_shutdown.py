@@ -68,13 +68,213 @@ def test_tcl_released_without_cyclic_gc(monkeypatch):
             gc.enable()
 
 
+def test_initial_consent_shown_before_dialog_once_on_owner_thread(monkeypatch):
+    from application.security.consent import Consent
+
+    calls, owner = [], []
+    stop = threading.Event()
+
+    class Root:
+        def __init__(self):
+            self.buttons = []
+            self.tk = object()
+            self.record("create")
+
+        def record(self, name, *args):
+            calls.append((name, threading.get_ident(), args))
+
+        def state(self, *args):
+            self.record("state", *args)
+            return "normal"
+
+        def withdraw(self):
+            self.record("withdraw")
+
+        def deiconify(self):
+            self.record("deiconify")
+
+        def lift(self):
+            self.record("lift")
+
+        def protocol(self, *args):
+            self.record("protocol", *args)
+
+        def after(self, ms, callback):
+            self.record("after", ms)
+            return "timer"
+
+        def after_cancel(self, timer):
+            self.record("cancel", timer)
+
+        def mainloop(self):
+            self.record("mainloop")
+            stop.set()
+
+        def destroy(self):
+            self.record("destroy")
+            self.buttons.clear()
+
+        def focus_force(self):
+            self.record("focus_force")
+
+        def attributes(self, *args):
+            self.record("attributes", *args)
+            return 0
+
+        title = noop
+        configure = noop
+        update_idletasks = noop
+
+    def ask(title, message, **kwargs):
+        calls.append(("ask", threading.get_ident(), (title, message, kwargs)))
+        return True
+
+    monkeypatch.setattr(tk, "Tk", Root)
+    monkeypatch.setattr(ttk, "Label", Widget)
+    monkeypatch.setattr(ttk, "Button", Widget)
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    consent = Consent(SimpleNamespace(session_id="synthetic", profile_id=None), True)
+
+    worker = threading.Thread(target=privacy._panel,
+                              args=(consent.control, stop, threading.Event(), consent),
+                              name="Privacidad-test")
+    worker.start()
+    owner.append(threading.get_ident())
+    worker.join(4)
+    assert not worker.is_alive()
+
+    threads = {ident for _, ident, _ in calls}
+    assert threads == {worker.ident} and worker.ident not in owner
+    names = [name for name, _, _ in calls]
+    assert names[0] == "create" and names.count("withdraw") == 1
+    assert names.index("withdraw") < names.index("deiconify") < names.index("lift")
+    assert names.index("lift") < names.index("ask")
+    assert names.count("deiconify") == 1 and names.count("lift") == 1
+    assert names.count("ask") == 2
+    assert names.count("destroy") == 1 and names[-1] == "destroy"
+    asks = [args for name, _, args in calls if name == "ask"]
+    assert all(kwargs["default"] == "no" for _, _, kwargs in asks)
+    assert {title for title, _, _ in asks} == {"Permiso para esta ejecución"}
+    assert "focus_force" not in names
+    assert [args for name, _, args in calls if name == "attributes"] == [
+        ("-topmost",), ("-topmost", True), ("-topmost", 0)] * 2
+    assert all(isinstance(kwargs["parent"], Root) for _, _, kwargs in asks)
+
+
+@pytest.mark.parametrize("answer", [True, False, None, tk.TclError("dialog")])
+@pytest.mark.parametrize("initial", [0, 1])
+def test_modal_permission_restores_owner(monkeypatch, answer, initial):
+    state = [initial]
+    root = Mock()
+    owner = threading.current_thread()
+
+    def attributes(option, *value):
+        assert threading.current_thread() is owner and option == "-topmost"
+        if value:
+            state.append(value[0])
+        return state[-1]
+
+    def ask(title, message, **kwargs):
+        assert kwargs == {"parent": root, "default": "no"}
+        assert state[-1] and threading.current_thread() is owner
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    root.attributes.side_effect = attributes
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    if isinstance(answer, Exception):
+        with pytest.raises(tk.TclError):
+            privacy._ask_permission(root, "test", "test")
+    else:
+        assert privacy._ask_permission(root, "test", "test") is (answer is True)
+    assert state == ([1] if initial else [0, True, 0])
+    root.focus_force.assert_not_called()
+
+
+def test_initial_consent_dialog_exception_destroys_owner(monkeypatch):
+    from application.security.consent import Consent
+
+    calls, errors = [], []
+    stop = threading.Event()
+
+    class Root:
+        def __init__(self):
+            self.buttons = []
+            self.tk = object()
+            calls.append(("create", threading.get_ident()))
+
+        def state(self):
+            return "normal"
+
+        def deiconify(self):
+            calls.append(("deiconify", threading.get_ident()))
+
+        def lift(self):
+            calls.append(("lift", threading.get_ident()))
+
+        def destroy(self):
+            calls.append(("destroy", threading.get_ident()))
+            self.buttons.clear()
+
+        title = withdraw = protocol = noop
+        update_idletasks = noop
+
+        def after(self, ms, callback):
+            raise AssertionError("no timer before consent")
+
+        mainloop = after
+
+    def ask(*args, **kwargs):
+        calls.append(("ask", threading.get_ident()))
+        raise RuntimeError("synthetic consent failure")
+
+    monkeypatch.setattr(tk, "Tk", Root)
+    monkeypatch.setattr(ttk, "Label", Widget)
+    monkeypatch.setattr(ttk, "Button", Widget)
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    consent = Consent(SimpleNamespace(session_id="synthetic", profile_id=None), True)
+
+    def run():
+        try:
+            privacy._panel(consent.control, stop, threading.Event(), consent)
+        except Exception as error:
+            errors.append(error)
+
+    worker = threading.Thread(target=run, name="Privacidad-test")
+    worker.start()
+    worker.join(4)
+    assert not worker.is_alive()
+    assert len(errors) == 1 and "synthetic consent failure" in str(errors[0])
+    names = [name for name, _ in calls]
+    assert names.index("deiconify") < names.index("lift") < names.index("ask")
+    assert names.count("destroy") == 1 and names[-1] == "destroy"
+    assert len({ident for _, ident in calls}) == 1
+    assert consent.withdrawn.is_set() and consent.control.closed
+
+
+def test_failure_during_initial_consent_blocks_startup(env, ui, monkeypatch):
+    monkeypatch.setattr(main, "authorize", privacy.authorize)
+
+    def ask(*args, **kwargs):
+        raise RuntimeError("synthetic consent failure")
+
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    assert main.main() == 1
+    assert ui.destroyed.is_set()
+    assert not ui.prompts
+
+
 @pytest.fixture
 def ui(monkeypatch):
     state = SimpleNamespace(calls=[], actions=Queue(), destroyed=threading.Event(),
-                            answers=iter([True, True]), prompts=[], fail_destroy=False)
+                            answers=iter([True, True]), prompts=[], fail_destroy=False,
+                            expected_runs=1, windows=[])
 
     class Window:
         def __init__(self):
+            self.owner = threading.current_thread()
+            state.windows.append(self)
             self.tk = object()
             self.buttons = []
             self.running = True
@@ -83,6 +283,7 @@ def ui(monkeypatch):
 
         def record(self, name):
             state.calls.append((name, threading.get_ident()))
+            assert threading.current_thread() is self.owner
 
         def protocol(self, name, callback):
             assert name == "WM_DELETE_WINDOW"
@@ -130,10 +331,11 @@ def ui(monkeypatch):
             if state.fail_destroy:
                 raise tk.TclError("synthetic")
 
-        title = withdraw = deiconify = overrideredirect = attributes = noop
+        title = withdraw = deiconify = lift = overrideredirect = attributes = noop
         geometry = configure = update_idletasks = noop
 
     def ask(title, message, **kwargs):
+        assert kwargs["parent"].owner is threading.current_thread()
         state.prompts.append(message)
         return next(state.answers)
 
@@ -142,10 +344,12 @@ def ui(monkeypatch):
     monkeypatch.setattr(ttk, "Label", Widget)
     monkeypatch.setattr(ttk, "Button", Widget)
     yield state
-    assert [name for name, _ in state.calls].count("destroy") == 1
+    assert [name for name, _ in state.calls].count("destroy") == state.expected_runs
     assert state.calls[-1][0] == "destroy"
-    assert len({ident for _, ident in state.calls}) == 1
-    assert state.calls[0][1] != threading.get_ident()
+    owners = {window.owner for window in state.windows}
+    assert len(owners) == len(state.windows) == state.expected_runs
+    assert {ident for _, ident in state.calls} == {owner.ident for owner in owners}
+    assert all(not owner.is_alive() for owner in owners)
 
 
 @pytest.fixture
@@ -306,6 +510,7 @@ _run_visual = vision.MultimodalVisionService.run
 def test_q_in_visual_loop(env, panel, monkeypatch):
     cv = Mock()
     cv.VideoCapture.return_value.read.return_value = True, object()
+    cv.VideoCapture.return_value.isOpened.side_effect = [True, False]
     cv.waitKey.return_value = ord("q")
 
     def interact(v, runtime):

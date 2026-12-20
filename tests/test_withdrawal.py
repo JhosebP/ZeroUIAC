@@ -269,6 +269,7 @@ def test_late_camera_and_audio(monkeypatch):
     mic = MicrophoneStream()
     mic.permitted = lambda: consent.allowed("microphone")
     camera = Mock()
+    camera.isOpened.side_effect = [True, False]
     camera.read.side_effect = lambda: (consent.withdraw() or True, object())
     monkeypatch.setattr(vision.cv2, "VideoCapture", Mock(return_value=camera))
     monkeypatch.setattr(vision.cv2, "destroyAllWindows", Mock())

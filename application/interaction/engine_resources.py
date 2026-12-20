@@ -34,9 +34,18 @@ class EngineResources:
 
     def _watch(self, done):
         # Also report waits inside native cleanup, admission barriers and joins.
-        while not done.wait(5):
+        interval = 5
+        while not done.wait(interval):
             _report("Cierre pendiente. El motor mantiene la exclusión. "
                   "Si el proceso no responde, se requiere inspección.", flush=True)
+            if interval == 5 and self.overlay is not None:
+                try:
+                    detail = self.overlay.shutdown_diagnostic()
+                    if isinstance(detail, str) and detail:
+                        _report(detail, flush=True)
+                except Exception:
+                    pass
+            interval = 60
 
     def close(self):
         if self.closed:
@@ -54,10 +63,11 @@ class EngineResources:
         if self.mode is not None:
             self._attempt("admisión", self.mode.begin_close)
         # Retain handles even when a component clears its own reference.
+        overlay_worker = getattr(self.overlay, "_thread", None)
         workers = [
             getattr(self.voice, "thread", None),
             getattr(self.runtime, "_thread", None),
-            getattr(self.overlay, "_thread", None),
+            overlay_worker,
             getattr(self.magnifier, "_worker_thread", None),
             getattr(self.api, "_thread", None),
         ]
@@ -91,6 +101,7 @@ class EngineResources:
             self._attempt("API", self.api.stop)
 
         pause = Event()
+        interrupt_reported = False
         for worker in workers:
             if not isinstance(worker, Thread) or worker is current_thread():
                 continue
@@ -101,7 +112,15 @@ class EngineResources:
                     # Do not let an interrupted join report a false exit on Windows.
                     pause.wait(0.1)
                 except KeyboardInterrupt:
-                    _report("Cierre en curso. Se mantiene el bloqueo.", flush=True)
+                    if not interrupt_reported:
+                        _report("Cierre en curso. Se mantiene el bloqueo.", flush=True)
+                        interrupt_reported = True
+
+            if worker is overlay_worker and self.overlay is not None:
+                try:
+                    self.overlay.observe_termination(worker)
+                except Exception:
+                    pass
 
         native_errors = getattr(self.magnifier, "release_errors", ())
         if isinstance(native_errors, (tuple, list)):

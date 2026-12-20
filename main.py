@@ -535,11 +535,35 @@ def warn_api_unavailable():
     print("ADVERTENCIA: API local no disponible.")
 
 
+EXIT_Q = "q"
+EXIT_WITHDRAW = "withdraw"
+EXIT_INTERRUPT = "interrupt"
+EXIT_PERSISTENCE = "persistence"
+EXIT_RELEASE_UNKNOWN = "release_unknown"
+EXIT_ERROR = "error"
+EXIT_BLOCKED = "blocked"
+EXIT_UNKNOWN = "unknown"
+
+
+class EngineExit(int):
+    """Exit status with the explicit cause of the engine termination."""
+
+    def __new__(cls, status, reason):
+        result = super().__new__(cls, status)
+        result.status = int(status)
+        result.reason = reason
+        return result
+
+    @property
+    def return_to_menu(self):
+        return self.status == 0 and self.reason == EXIT_Q
+
+
 def main(*, unassigned=False):
     paths = StoragePaths()
     if paths.legacy_state_requires_import(Path(__file__).resolve().parent):
         print("Hay calibración o aprendizaje sin importar. Ejecute primero la migración JSON.")
-        return 1
+        return EngineExit(1, EXIT_BLOCKED)
     lifecycle = ProfileLifecycle(paths.root)
     try:
         with lifecycle.exclusive_context(), lifecycle.motor() as mark_safety:
@@ -548,7 +572,7 @@ def main(*, unassigned=False):
                 return _run_engine(mark_safety, context, paths, tracker)
     except (StorageError, RuntimeError) as error:
         print(f"Inicio bloqueado ({type(error).__name__}). Revise la selección, los datos y la liberación pendiente. --unassigned solo permite el modo histórico explícito.")
-        return 1
+        return EngineExit(1, EXIT_BLOCKED)
 
 
 def _run_engine(mark_safety, context, paths, tracker):
@@ -556,8 +580,11 @@ def _run_engine(mark_safety, context, paths, tracker):
     with authorize(context, visual) as consent:
         if not all(consent.allowed(d) for d in consent.required):
             print("Inicio cancelado por falta de consentimiento.")
-            return 1
+            return EngineExit(1, EXIT_BLOCKED)
         status = _run_authorized(mark_safety, context, paths, tracker, consent)
+    # X can withdraw consent while authorize waits for the panel owner to exit.
+    if status.return_to_menu and consent.withdrawn.is_set():
+        status = EngineExit(0, EXIT_WITHDRAW)
     if status == 0:
         print("ZeroUI-AC finalizado.")
     return status
@@ -661,16 +688,23 @@ def _run_authorized(mark_safety, context, paths, interaction_outcome_tracker, co
     consent.resources = resources
     mark_safety(release_pending=True)
     status = 0
+    reason = EXIT_UNKNOWN
     try:
         _interact(resources, context, interaction_outcome_tracker, profile, calibration_service,
                   adaptive_parameters_manager, adaptive_channel_weights, adaptive_action_applier,
                   q_learning_agent, q_learning_persistence if personal else None)
+        if resources.started and consent.withdrawn.is_set():
+            reason = EXIT_WITHDRAW
+        elif resources.started and getattr(resources.vision, "exit_requested", False):
+            reason = EXIT_Q
     except KeyboardInterrupt:
         print("Interrupción solicitada por el usuario.")
+        reason = EXIT_INTERRUPT
         if not resources.started:
             status = 1
     except Exception as error:
         print(f"Error de ejecución: {type(error).__name__}")
+        reason = EXIT_PERSISTENCE if isinstance(error, StorageError) else EXIT_ERROR
         status = 3 if isinstance(error, StorageError) else 1
     finally:
         consent.boundary.close()
@@ -683,11 +717,13 @@ def _run_authorized(mark_safety, context, paths, interaction_outcome_tracker, co
         error = resources.voice.worker_error
         print(f"Error del trabajador de voz: {type(error).__name__}")
         status = max(status, 1)
+        reason = EXIT_ERROR
     if resources.runtime is not None:
         error = resources.runtime.get_last_error()
         if error:
             print(f"Evaluación adaptativa incompleta: {type(error).__name__}")
             status = max(status, 2)
+            reason = EXIT_ERROR
 
     if not resources.errors:
         try:
@@ -695,16 +731,25 @@ def _run_authorized(mark_safety, context, paths, interaction_outcome_tracker, co
         except StorageError as error:
             print(f"No se pudo confirmar el cierre en disco: {type(error).__name__}")
             status = 4
+            reason = EXIT_RELEASE_UNKNOWN
     else:
         print("Liberación sin confirmar. Se conserva el marcador preventivo.")
         status = 4
+        reason = EXIT_RELEASE_UNKNOWN
 
     if resources.started:
-        status = max(status, _persist(
+        persistence_status = _persist(
             resources.sessions, interaction_outcome_tracker, adaptive_parameters_manager,
             adaptive_channel_weights, q_learning_agent, q_learning_persistence, resources.runtime,
-        ))
-    return status
+        )
+        if persistence_status:
+            status = max(status, persistence_status)
+            if reason != EXIT_RELEASE_UNKNOWN:
+                reason = EXIT_PERSISTENCE
+
+    if status != 0 and reason in (EXIT_Q, EXIT_WITHDRAW):
+        reason = EXIT_ERROR
+    return EngineExit(status, reason)
 
 
 def _interact(resources, context, interaction_outcome_tracker, profile, calibration_service,
