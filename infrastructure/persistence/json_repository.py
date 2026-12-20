@@ -128,14 +128,17 @@ class JsonRepository:
         return self.path.with_name(self.path.name + ".bak")
 
     @contextmanager
-    def exclusive(self, *, wait=True):
+    def exclusive(self, *, wait=True, existing_only=False):
         lock = self.path.with_name(self.path.name + ".lock")
         try:
             self._check(self.path)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not existing_only:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
             self._check(lock)
+            if existing_only:
+                self._check_regular(lock)
             # Keep the lock file: unlinking it would split the lock domain.
-            with lock.open("a+b") as handle:
+            with lock.open("rb" if existing_only else "a+b") as handle:
                 if os.name == "nt":
                     deadline = time.monotonic() + 5
                     while True:
