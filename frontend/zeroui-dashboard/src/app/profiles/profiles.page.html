@@ -6,7 +6,9 @@
   <p role="status" aria-atomic="true">{{ message() }} {{ busy() ? 'En curso…' : '' }}</p>
   @if (error()) { <p id="profile-error" role="alert" tabindex="-1">{{ error() }}</p> }
   <button class="secondary" [disabled]="busy()" (click)="load()">Actualizar lista</button>
-  @if (catalog(); as cat) {
+  @if (catalogLoading()) {
+    <p id="catalog-loading" role="status" aria-atomic="true">Cargando catálogo de perfiles…</p>
+  } @else if (catalog(); as cat) {
     @if (cat.selection_uncertain) {
       <p role="alert">Catálogo recuperado. Confirma un perfil listo o el uso del histórico para desbloquear el inicio.</p>
     } @else if (!cat.selected_id) {
@@ -21,7 +23,7 @@
             {{ p.id === cat.selected_id && !cat.selection_uncertain ? ' · Seleccionado' : '' }}
             {{ p.has_draft ? ' · Borrador' : '' }}
           </button>
-        } @empty { <p>No hay perfiles todavía.</p> }
+        } @empty { <p role="status">No hay perfiles todavía.</p> }
         <button class="secondary" [disabled]="busy()" (click)="select(null)">Usar histórico sin perfil</button>
       </div>
     </section>
@@ -30,13 +32,21 @@
       <section class="sheet">
         <h2 id="profile-title" tabindex="-1">{{ d.profile.name }}</h2>
         <p>Modo {{ d.profile.mode === "assisted" ? "paso a paso" : "manual" }} · {{ d.profile.status === "ready" ? "listo" : "pendiente de configurar" }}</p>
+        <p id="selection-help" [class.notice]="!d.profile.enabled || d.profile.status !== 'ready'">
+          @if (!d.profile.enabled) { Habilita el perfil para poder seleccionarlo. }
+          @if (d.profile.status !== 'ready') { Completa y guarda la configuración antes de elegir este perfil. }
+          @else if (d.profile.enabled) {
+            {{ cat.selected_id === d.profile.id && !cat.selection_uncertain
+              ? 'Perfil seleccionado para el próximo inicio.' : 'Perfil listo para seleccionar.' }}
+          }
+        </p>
         <label>Nombre del perfil<input id="rename" [attr.aria-invalid]="invalid() === 'rename' ? 'true' : null"
                     [attr.aria-describedby]="invalid() === 'rename' ? 'profile-error' : null"
                     (ngModelChange)="resetError('rename')" [(ngModel)]="rename"></label>
         <div class="actions">
           <button [disabled]="busy() || !rename.trim()" (click)="save('/'+d.profile.id+'/rename',{name:rename})">Renombrar</button>
           <button class="secondary" [disabled]="busy()" (click)="toggle(d)">{{ d.profile.enabled ? 'Deshabilitar' : 'Habilitar' }}</button>
-          <button [disabled]="busy() || !d.profile.enabled || d.profile.status !== 'ready'" (click)="select(d.profile.id)">Usar en el próximo inicio</button>
+          <button aria-describedby="selection-help" [disabled]="busy() || !d.profile.enabled || d.profile.status !== 'ready'" (click)="select(d.profile.id)">Usar en el próximo inicio</button>
         </div>
         @if (d.draft; as draft) {
           <h3>Configuración paso a paso</h3>
@@ -107,9 +117,15 @@
               }
             }
             @if (draft.channels.includes('head')) {
+              <p class="notice" id="measurement-help">
+                @if (releaseUnknown) { Liberación sin confirmar. Cierra el panel y revisa el dispositivo. }
+                @else if (measurementExpired) { La referencia venció. Vuelve a medir para guardar una nueva. }
+                @else if (neutralRef) { Medición temporal. Guárdala en el borrador antes de que venza y confirma la configuración al final. }
+                @else { Para obtener una referencia, autoriza la cámara en la ventana nativa. Puedes cancelar allí con Esc. }
+              </p>
               <div class="actions">
-                <button id="measure" [disabled]="busy() || releaseUnknown" (click)="measure(d)">Medir posición neutral</button>
-                <button id="save-measurement" [disabled]="busy() || !neutralRef" (click)="step(d,'pose',{reference:neutralRef})">Guardar medición en borrador</button>
+                <button id="measure" aria-describedby="measurement-help" [disabled]="busy() || releaseUnknown" (click)="measure(d)">Medir posición neutral</button>
+                <button id="save-measurement" aria-describedby="measurement-help" [disabled]="busy() || !neutralRef" (click)="step(d,'pose',{reference:neutralRef})">Guardar medición en borrador</button>
               </div>
             }
             <details>
@@ -157,10 +173,16 @@
                     (ngModelChange)="resetError('rate')" [(ngModel)]="d.settings.microphone_sample_rate"></label>
         </div>
         @if (head) {
-          <p>{{ neutralRef ? 'Nueva medición pendiente de guardar' : d.neutral_recorded ? 'Posición neutral registrada' : 'Falta medir la posición neutral' }}</p>
-          <button id="measure" [disabled]="busy() || releaseUnknown" (click)="measure(d)">Medir posición neutral</button>
+          <p id="measurement-help" class="notice">
+            <strong>{{ neutralRef ? 'Nueva medición pendiente de guardar' : d.neutral_recorded ? 'Posición neutral registrada' : 'Falta medir la posición neutral' }}</strong>
+            @if (releaseUnknown) { Liberación sin confirmar. Cierra el panel y revisa el dispositivo. }
+            @else if (measurementExpired) { La referencia venció. Vuelve a medir para guardar una nueva. }
+            @else if (neutralRef) { Guarda la configuración antes de que venza la referencia temporal. }
+            @else { Autoriza la cámara en la ventana nativa. Puedes cancelar la medición allí con Esc. }
+          </p>
+          <button id="measure" aria-describedby="measurement-help" [disabled]="busy() || releaseUnknown" (click)="measure(d)">Medir posición neutral</button>
         }
-        <div class="actions"><button id="save-measurement" [disabled]="busy()" (click)="manual(d)">Guardar configuración manual</button></div>
+        <div class="actions"><button id="save-measurement" [attr.aria-describedby]="head ? 'measurement-help' : null" [disabled]="busy()" (click)="manual(d)">Guardar configuración manual</button></div>
         }
       </section>
     }

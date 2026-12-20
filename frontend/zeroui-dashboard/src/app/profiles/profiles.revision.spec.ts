@@ -32,6 +32,8 @@ function setup(assistant = false) {
 
 it('lleva el foco al paso y exige elegir ante una neutral diferente', () => {
   const {http, fixture, page, d} = setup(true);
+  expect(fixture.nativeElement.querySelector('#save-measurement').disabled).toBe(true);
+  expect(fixture.nativeElement.querySelector('#measurement-help').textContent).toContain('Esc');
   expect(document.activeElement?.textContent).toContain('Revisar los valores');
   page.step(d, 'confirm');
   fixture.detectChanges();
@@ -49,6 +51,19 @@ it('lleva el foco al paso y exige elegir ante una neutral diferente', () => {
   } finally {
     dialog.mockRestore();
   }
+});
+
+it('explica la selección pendiente y conserva el botón deshabilitado hasta estar listo', () => {
+  const {fixture, page, d} = setup();
+  const button = fixture.nativeElement.querySelector('[aria-describedby="selection-help"]');
+  page.detail.set({...d, profile:{...d.profile, enabled:true, status:'pending'}});
+  fixture.detectChanges();
+  expect(button.disabled).toBe(true);
+  expect(fixture.nativeElement.querySelector('#selection-help').textContent).toContain('Completa y guarda');
+  page.detail.set({...d, profile:{...d.profile, enabled:true, status:'ready'}});
+  fixture.detectChanges();
+  expect(button.disabled).toBe(false);
+  expect(fixture.nativeElement.querySelector('#selection-help').textContent).toContain('listo para seleccionar');
 });
 
 it('enfoca el campo inválido y asocia el mensaje sin perder ajustes', () => {

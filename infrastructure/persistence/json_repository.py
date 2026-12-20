@@ -114,6 +114,15 @@ class JsonRepository:
                 or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
             raise UnsafePath("Storage does not follow links or reparse points.")
 
+    @staticmethod
+    def _check_regular(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(info.st_mode):
+            raise UnsafePath("Storage reads require a regular file.")
+
     @property
     def backup(self):
         return self.path.with_name(self.path.name + ".bak")
@@ -170,12 +179,13 @@ class JsonRepository:
             with directory as entries:
                 return sorted(self.path.parent / entry.name for entry in entries
                               if entry.name.lower().endswith(".json")
-                              and not entry.is_dir(follow_symlinks=False))
+                              and entry.is_file(follow_symlinks=False))
         except OSError:
             raise StorageIOError("Could not list JSON storage.") from None
 
     def _read(self, path):
         self._check(path)
+        self._check_regular(path)
         try:
             return path.read_bytes()
         except FileNotFoundError:

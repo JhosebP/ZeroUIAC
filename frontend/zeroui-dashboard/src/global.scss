@@ -38,34 +38,82 @@
 
 /* Shared controls for keyboard, touch and pointer navigation. */
 .viewport {
+  --surface: #ffffff;
+  --panel: #f1f5fa;
+  --ink: #142438;
+  --muted: #40536a;
+  --positive: #126338;
+  --caution: #824300;
+  --problem: #a02132;
+  --edge: #52677e;
+  --accent: #124986;
+  --on-accent: #ffffff;
+  --ring: #12375b;
+  --highlight: #ffcb45;
+  @media (prefers-color-scheme: dark) {
+    --surface: #101923;
+    --panel: #1d3042;
+    --ink: #f4f8ff;
+    --muted: #c6d6e6;
+    --positive: #82edaf;
+    --caution: #ffd080;
+    --problem: #ffa6ac;
+    --edge: #9cb4cc;
+    --accent: #aad4ff;
+    --on-accent: #10253f;
+  }
   line-height: 1.55;
   button, .primary, input, select, ion-button {
     min-height: 48px; min-width: 48px; max-width: 100%; font: inherit;
   }
   button, .primary {
     display: inline-flex; align-items: center; justify-content:center;
-    background: #124986; color: white; padding: 10px 16px; border-radius: 10px;
+    background: var(--accent); color: var(--on-accent); padding: 10px 16px; border-radius: 10px;
+    overflow-wrap: anywhere; line-height: 1.4;
     font-weight: 600; cursor: pointer; white-space: normal; text-decoration: none;
   }
-  .secondary { color: #12375b; background: #e2eefb; }
-  button:disabled { opacity: .65; cursor: default; }
+  .secondary { color: var(--ink); background: var(--panel); border: 2px solid var(--edge); }
+  button:disabled, ion-button[disabled]::part(native) {
+    opacity: 1; cursor: not-allowed; background: var(--panel); color: var(--muted);
+    border: 2px dashed var(--edge);
+  }
   summary { cursor: pointer; padding: 12px 0; min-height: 48px; }
   label:has(input[type=checkbox]) { flex-direction: row; align-items: center; }
-  input[type=checkbox] { accent-color: #124986; }
+  input[type=checkbox] { accent-color: var(--accent); }
   ion-button { --border-radius: 10px; margin-block: 10px; }
-  ion-button[color=primary] { --ion-color-base: #124986 !important; }
+  ion-button {
+    --background: var(--accent); --color: var(--on-accent); --opacity: 1;
+    white-space: normal; line-height: 1.4;
+  }
+  ion-button[fill=outline] { --background: transparent; --color: var(--accent); --border-color: var(--accent); }
   .sheet > button { margin-block: 10px; }
   .actions { align-items: center; }
   .actions { display:flex; flex-wrap:wrap; gap: 12px; margin: 16px 0; }
   .actions button { margin:0; }
   .sheet {
     padding: clamp(16px, 3vw, 28px); border:1px solid #899aaa; border-radius:16px;
-    margin-block:16px; background: var(--ion-card-background,var(--ion-background-color,white));
+    margin-block:16px; background: var(--surface);
   }
   .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr)); gap:16px; }
   label { display:flex; flex-direction:column; gap:6px; font-weight:600; }
-  input, select { border:1px solid #718495; border-radius:8px; padding:8px; background:inherit; color:inherit; }
+  label, .actions > *, .fields > * { min-width: 0; max-width: 100%; }
+  input, select { border:2px solid var(--edge); border-radius:8px; padding:8px; background:var(--surface); color:var(--ink); }
+  [aria-invalid=true] { border-color: var(--problem); border-style: dashed; }
   option { color:#142438; background:white; }
-  :focus-visible { outline:3px solid #ffbb25; box-shadow:0 0 0 6px #12375b; outline-offset:0; }
-  [role=alert] { border-left:5px solid #d96329; padding:10px; }
+  :focus-visible, ion-button:focus-within, [tabindex="-1"]:focus:not(main) {
+    outline:3px solid var(--highlight); box-shadow:0 0 0 6px var(--ring);
+    outline-offset:0; scroll-margin: 1rem;
+  }
+  [role=alert], .notice {
+    background: var(--panel); color: var(--ink); border-left:5px solid var(--caution);
+    padding: 12px; overflow-wrap: anywhere;
+  }
+  [role=alert] { border-color: var(--problem); color: var(--problem); font-weight: 600; }
+  @media (max-width: 480px) {
+    .actions > button { width: 100%; }
+    .sheet { padding: 14px; }
+  }
+  @media (forced-colors: active) {
+    :focus-visible, ion-button:focus-within { outline: 3px solid Highlight; outline-offset: 2px; }
+  }
 }

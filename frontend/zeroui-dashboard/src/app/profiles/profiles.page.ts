@@ -16,6 +16,7 @@ export class ProfilesPage {
   private destroyRef = inject(DestroyRef);
   readonly admin = inject(ControlService).context()?.scope === 'administration';
   catalog = signal<Catalog | null>(null);
+  catalogLoading = signal(false);
   detail = signal<Detail | null>(null);
   busy = signal(false);
   error = signal('');
@@ -28,6 +29,7 @@ export class ProfilesPage {
   private expiry?: ReturnType<typeof setTimeout>;
   private validUntil = 0;
   neutralRef: string | null = null;
+  measurementExpired = false;
   releaseUnknown = false;
   invalid = signal('');
   resolutions: Partial<Record<ReviewField, 'current' | 'draft'>> = {};
@@ -73,6 +75,7 @@ export class ProfilesPage {
   }
 
   private clearMeasurement() {
+    this.measurementExpired = false;
     clearTimeout(this.expiry);
     this.neutralRef = null;
     this.validUntil = 0;
@@ -80,6 +83,7 @@ export class ProfilesPage {
 
   private expired() {
     this.clearMeasurement();
+    this.measurementExpired = true;
     this.message.set('');
     this.error.set('La medición venció. Vuelve a medir la posición neutral. Se conservan los demás campos.');
     this.invalid.set('');
@@ -108,6 +112,8 @@ export class ProfilesPage {
   load(id?: string | null, moveFocus = true, saved = '') {
     if (!this.admin || this.busy()) return;
     this.busy.set(true);
+    this.catalogLoading.set(true);
+    this.catalog.set(null);
     this.error.set('');
     this.clearMeasurement();
     this.resolutions = {};
@@ -116,6 +122,7 @@ export class ProfilesPage {
     this.detail.set(null);
     this.http.get<Catalog>(this.base).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: catalog => {
+        this.catalogLoading.set(false);
         this.catalog.set(catalog);
         if (!id) {
           this.busy.set(false);
@@ -145,6 +152,7 @@ export class ProfilesPage {
 
   failed(e: HttpErrorResponse) {
     this.busy.set(false);
+    this.catalogLoading.set(false);
     if (e.status === 503 && e.error?.detail === 'release_pending') {
       this.releaseUnknown = true;
       this.clearMeasurement();

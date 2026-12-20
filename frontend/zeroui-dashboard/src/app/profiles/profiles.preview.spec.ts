@@ -53,6 +53,8 @@ it('anuncia las fases y distingue una medición de la configuración guardada', 
   fixture.detectChanges();
   expect(page.message()).toContain('Medición completada');
   expect(page.message()).toContain('Guárdala');
+  expect(fixture.nativeElement.querySelector('#measurement-help').textContent).toContain('pendiente de guardar');
+  expect(fixture.nativeElement.querySelector('#save-measurement').getAttribute('aria-describedby')).toBe('measurement-help');
   expect(page.message()).not.toContain('Cambios guardados');
   http.verify();
   fixture.destroy();
@@ -68,6 +70,9 @@ it.each([
   http.expectOne(capture).flush({state});
   fixture.detectChanges();
   expect(page.error()).toContain(label);
+  expect(fixture.nativeElement.querySelector('#profile-error[role=alert]').textContent).toContain(label);
+  const help = fixture.nativeElement.querySelector('#measurement-help').textContent;
+  expect(help).toContain(state === 'expired' ? 'venció' : 'Esc');
   expect(page.neutralRef).toBeNull();
   expect(document.activeElement?.id).toBe('measure');
   expect(page.detail()?.settings.microphone_gain).toBe(1.25);
@@ -86,6 +91,7 @@ it('bloquea una nueva apertura cuando la liberación no se confirma', async () =
   http.expectOne(capture).flush({state:'failed', release_unknown:true});
   fixture.detectChanges();
   expect(page.error()).toContain('sin confirmar');
+  expect(fixture.nativeElement.querySelector('#measurement-help').textContent).toContain('sin confirmar');
   expect(fixture.nativeElement.querySelector('#measure').disabled).toBe(true);
   page.measure(page.detail()!);
   http.verify();

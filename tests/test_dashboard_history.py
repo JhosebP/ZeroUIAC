@@ -1,4 +1,5 @@
 import json
+import os
 import stat
 from hashlib import sha256
 from pathlib import Path
@@ -140,3 +141,61 @@ def test_directory_enumeration_denied_is_not_empty(tmp_path, monkeypatch):
     response = page(c)
     assert response.status_code == 503
     assert "Private" not in response.text
+
+
+def test_non_regular_entries_are_not_enumerated_or_opened(tmp_path, monkeypatch):
+    c, store = run(StoragePaths(tmp_path), None)
+    seed(store, "ready")
+    special = store.base_directory / "special.json"
+    original_scandir = os.scandir
+    original_lstat = Path.lstat
+    original_read_bytes = Path.read_bytes
+    opened = []
+
+    class SpecialEntry:
+        name = "special.json"
+
+        def is_dir(self, *, follow_symlinks=True):
+            return False
+
+        def is_file(self, *, follow_symlinks=True):
+            return False
+
+    class Entries:
+        def __enter__(self):
+            self.directory = original_scandir(store.base_directory)
+            return self
+
+        def __iter__(self):
+            yield from self.directory
+            yield SpecialEntry()
+
+        def __exit__(self, *args):
+            self.directory.close()
+
+    def scandir(path):
+        if Path(path) == store.base_directory:
+            return Entries()
+        return original_scandir(path)
+
+    def lstat(self):
+        if self == special:
+            return SimpleNamespace(st_mode=stat.S_IFIFO, st_file_attributes=0, st_nlink=1)
+        return original_lstat(self)
+
+    def read_bytes(self):
+        if self == special:
+            opened.append(self)
+            return b"not-json"
+        return original_read_bytes(self)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+    response = page(c)
+    assert response.status_code == 200
+    assert [item["session_id"] for item in response.json()["items"]] == ["ready"]
+    assert response.json()["excluded_count"] == 0
+    assert detail(c, "special").status_code == 404
+    assert opened == []
