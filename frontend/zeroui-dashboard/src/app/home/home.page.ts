@@ -437,9 +437,34 @@ export class HomePage {
   // FORMATO DE DURACIÓN
   // ==============================
 
+  private errorRateValue(sessionData: SessionMetrics): number | null {
+    const total = sessionData.total_events;
+    if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) return null;
+    const errors = sessionData.error_events;
+    if (typeof errors === 'number' && Number.isFinite(errors) && errors >= 0) {
+      return (errors / total) * 100;
+    }
+    const rate = sessionData.error_rate;
+    if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0) {
+      return rate * 100;
+    }
+    return null;
+  }
+
+  errorRateText(sessionData: SessionMetrics): string {
+    const percent = this.errorRateValue(sessionData);
+    return percent === null ? 'No evaluable' : `${percent.toFixed(2)} %`;
+  }
+
+  errorRateWarning(sessionData: SessionMetrics): boolean {
+    const percent = this.errorRateValue(sessionData);
+    return percent !== null && percent > 0;
+  }
+
   formatDuration(
-    seconds: number
+    seconds: number | null | undefined
   ): string {
+    if (seconds == null || !Number.isFinite(seconds)) return 'No disponible';
 
     const totalSeconds =
       Math.floor(seconds);

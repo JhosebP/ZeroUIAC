@@ -977,6 +977,29 @@ def test_valid_step_notifies_once_with_state_and_before_after_snapshots():
     assert result.parameters_after.head_sensitivity_factor == 1.05
 
 
+def test_step_exposes_presentation_metadata_without_changing_numeric_rates():
+    notifications = []
+    controller, manager, clock, agent, *_ = create_observed_runtime(notifications.append)
+    agent.epsilon = 0.0
+    controller.step()
+    manager.snapshot = create_snapshot(duration=30, voice=5)
+    clock[0] = 30
+    result = controller.step()
+    assert result.reward is None
+    assert result.evaluation_status == 'not_evaluated'
+    assert result.evaluated_action is None
+    assert result.action_failure_rate == 0.0
+    assert result.drag_failure_rate == 0.0
+    assert result.correction_rate == 0.0
+    assert result.action_failure_evaluable is False
+    assert result.drag_failure_evaluable is False
+    assert result.correction_evaluable is False
+    assert result.last_discarded_action is None
+    assert result.last_discard_status is None
+    assert result.last_discard_diagnostic is None
+    assert result.last_restored is None
+
+
 def test_idle_or_early_window_does_not_notify():
     notifications = []
     controller, manager, clock, *_ = create_observed_runtime(notifications.append)

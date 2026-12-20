@@ -71,6 +71,8 @@ def test_primary_only(tmp_path, personal):
     d = detail(c, "ready")
     assert "secret" not in d.text and str(tmp_path) not in d.text
     assert d.json()["fatigue"]["coverage"] == "unknown"
+    assert all(d.json()[key] is None for key in
+               ("duration_seconds", "active_seconds", "suspended_seconds", "idle_seconds"))
     for name in ("bad", "current", "other"):
         assert detail(c, name).status_code == 404
     assert detail(c, "../sessions").status_code == 422

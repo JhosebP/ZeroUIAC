@@ -1,4 +1,5 @@
 from datetime import datetime
+from math import isclose
 from pathlib import Path, PureWindowsPath
 import re
 
@@ -16,6 +17,7 @@ COUNT_METRICS = {
     "action_interval_samples", "movement_samples",
 }
 NUMERIC_METRICS = {
+    "active_seconds", "suspended_seconds", "idle_seconds",
     "duration_seconds", "average_action_interval_seconds",
     "average_movement_magnitude", "movement_variability",
 }
@@ -61,6 +63,14 @@ def validate_session(data):
                 if source not in SOURCES:
                     raise InvalidDocument("Unknown event source.")
                 nonnegative_int(count)
+    if {"active_seconds", "suspended_seconds", "idle_seconds"}.intersection(metrics):
+        total = number(metrics.get("duration_seconds"), minimum=0)
+        active = number(metrics.get("active_seconds"), minimum=0, maximum=total)
+        paused = number(metrics.get("suspended_seconds"), minimum=0, maximum=total)
+        if not isclose(active + paused, total, rel_tol=1e-14, abs_tol=1e-9):
+            raise InvalidDocument("Inconsistent session times.")
+        if metrics.get("idle_seconds", 0) > active + 1e-9:
+            raise InvalidDocument("Idle time exceeds active time.")
     fatigue = object_data(data.get("fatigue"))
     components = object_data(fatigue.get("components", {}))
     level = fatigue.get("level")
@@ -77,6 +87,14 @@ def validate_session(data):
             number(value, minimum=0, maximum=1)
     else:
         raise InvalidDocument("Unknown fatigue level.")
+    if "coverage" in fatigue:
+        if level == "unavailable":
+            valid = fatigue["coverage"] in ("unavailable", "unknown")
+        else:
+            expected = "full" if components.keys() == FATIGUE_COMPONENTS else "partial"
+            valid = bool(components) and fatigue["coverage"] == expected
+        if not valid:
+            raise InvalidDocument("Inconsistent fatigue coverage.")
     if "description" in data and not isinstance(data["description"], str):
         raise InvalidDocument("Session description must be text.")
     return {**data, "schema_version": SCHEMA_VERSION}

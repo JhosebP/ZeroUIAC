@@ -81,6 +81,22 @@ test('control, navegación y revocación', async ({page}) => {
   expect(hits.filter(s=>s==='link')).toHaveLength(1);
 });
 
+test('el control de seguridad es visible y operable con teclado a 320 px', async ({page}) => {
+  await page.setViewportSize({width:320, height:720});
+  await pair(page, 'engine');
+  const control = page.getByRole('button', {name:'Suspender ZeroUI'});
+  await expect(control).toBeVisible();
+  await expect(control).toHaveAccessibleDescription(/mantiene la escucha/);
+  await page.getByRole('button', {name:'Desvincular'}).focus();
+  await page.keyboard.press('Tab');
+  await expect(control).toBeFocused();
+  await expect(control).toHaveCSS('outline-style', 'solid');
+  expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(48);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', {name:'Activar ZeroUI'})).toBeVisible();
+  expect(await page.locator('.viewport').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test('catálogo y formulario manual sin control del motor', async ({page}) => {
   const hits = await pair(page,'administration');
   await page.getByRole('link',{name:'Perfiles',exact:true}).click();

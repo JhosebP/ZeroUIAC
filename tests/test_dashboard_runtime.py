@@ -46,8 +46,13 @@ def test_real_dashboard(engine):
         assert r.q_agent.get_persistence_snapshot() == before
         assert r.system_mode_manager.is_active()
         assert c.post("/api/system/suspend").is_success
+        paused = c.get("/api/session").json()
+        assert "idle_seconds" not in paused
+        assert paused["active_seconds"] + paused["suspended_seconds"] == pytest.approx(
+            paused["duration_seconds"])
         assert c.post(url, json={"enabled": True}).status_code == 409
         assert c.post("/api/system/activate").is_success
+        assert c.get("/api/session").json()["idle_seconds"] >= 0
         assert c.post(url, json={"enabled": True}).json()["effective"]
         assert c.get("/api/commands").json()["system"]
         v.consent.withdraw()

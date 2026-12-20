@@ -36,9 +36,14 @@ import { FatigueComponent } from '../core/fatigue.component';
           <p>Factores provisionales · Cabeza {{ a.factors.head_sensitivity_factor }} · Extremidad {{ a.factors.limb_sensitivity_factor }}</p>
           <p>Pesos provisionales · Voz {{ a.weights.voice }} · Cabeza {{ a.weights.head }} · Extremidad {{ a.weights.limb }} · Gestos {{ a.weights.gesture }}</p>
         }
-        <button [disabled]="saving() || s.blocked || !s.policy_configured || (!s.enabled && !active())"
+        <button aria-describedby="adaptive-help" [disabled]="saving() || s.blocked || !s.policy_configured || (!s.enabled && !active())"
                 (click)="change(!s.enabled)">{{ s.enabled ? 'Desactivar adaptación' : 'Activar adaptación' }}</button>
-        <p>Desactivarla cancela el ajuste pendiente y conserva el aprendizaje confirmado. La preferencia dura esta ejecución.</p>
+        <p id="adaptive-help">
+          @if (s.blocked) { Adaptación bloqueada. Revisa el estado de restauración. }
+          @else if (!s.policy_configured) { Falta configurar la política de seguridad. }
+          @else if (!s.enabled && !active()) { Reactiva el sistema antes de activar la adaptación. }
+          Desactivarla cancela el ajuste pendiente y conserva el aprendizaje confirmado. La preferencia dura esta ejecución.
+        </p>
       } @else { <p>{{ loaded() ? 'Estado adaptativo sin confirmar' : 'Consultando…' }}</p> }
       <p role="status">{{ message() }}</p>
       @if (fatigue(); as f) { <app-fatigue [data]="f" /> }

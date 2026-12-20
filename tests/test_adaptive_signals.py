@@ -363,7 +363,9 @@ def test_session_schema_and_suspension_exposure():
     r.now = 7210
     summary = r.session.end_session()
     assert summary["metrics"]["duration_seconds"] == 7210
-    assert "active_seconds" not in summary["metrics"]
+    assert summary["metrics"]["active_seconds"] == 10
+    assert summary["metrics"]["suspended_seconds"] == 7200
+    assert "idle_seconds" not in summary["metrics"]
     assert summary["fatigue"]["components"]["duration"] == 0
     assert summary["fatigue"]["score"] == 0
 

@@ -390,6 +390,17 @@ class SessionManager:
 
             return True
 
+    def _timed_metrics(self):
+        # One monotonic instant for the entire public or persisted summary.
+        now = self._clock()
+        metrics = self._metrics.snapshot(now=now)
+        timing = self._signals.timing(now)
+        metrics["active_seconds"] = timing["active_seconds"]
+        metrics["suspended_seconds"] = timing["suspended_seconds"]
+        if self._signals.paused_at is None:
+            metrics["idle_seconds"] = timing["idle_seconds"]
+        return metrics
+
     def get_snapshot(self):
         """
         Devuelve el estado actual
@@ -415,8 +426,7 @@ class SessionManager:
                     .isoformat(),
 
                 "metrics":
-                    self._metrics
-                    .snapshot()
+                    self._timed_metrics()
             }
 
     def _estimate_fatigue(
@@ -441,8 +451,10 @@ class SessionManager:
             )
 
             if not estimate.available:
-                return {"level": "unavailable", "score": None, "components": {}}
+                return {"level": "unavailable", "score": None, "components": {},
+                        "coverage": "unavailable"}
             return {
+                "coverage": "full" if len(estimate.available_components) == 5 else "partial",
                 "score":
                     estimate.score,
 
@@ -458,6 +470,7 @@ class SessionManager:
         except Exception:
 
             return {
+                "coverage": "unknown",
                 "score": None,
 
                 "level":
@@ -491,16 +504,13 @@ class SessionManager:
                 )
             )
 
-            metrics_snapshot = (
-                self._metrics
-                .snapshot()
-            )
+            metrics_snapshot = self._timed_metrics()
 
             fatigue = (
                 self._estimate_fatigue({
                     "metrics": metrics_snapshot,
                     "channels": self._channels,
-                    "active_seconds": self._signals.timing(self._clock())["active_seconds"],
+                    "active_seconds": metrics_snapshot["active_seconds"],
                 })
             )
 

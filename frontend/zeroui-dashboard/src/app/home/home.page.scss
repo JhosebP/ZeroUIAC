@@ -42,7 +42,7 @@
 
   font-size: 1rem;
 
-  opacity: 0.7;
+  color: var(--muted);
 }
 
 
@@ -60,26 +60,26 @@
 
   border-radius: 999px;
 
-  background: var(--ion-color-step-100);
+  background: var(--panel);
 
   font-size: 0.9rem;
   font-weight: 600;
 }
 
 .connection-online {
-  color: var(--ion-color-success);
+  color: var(--positive);
 }
 
 .connection-offline {
-  color: var(--ion-color-danger);
+  color: var(--problem);
 }
 
 .refresh-info {
   margin-top: 8px;
 
-  font-size: 0.8rem;
+  font-size: 1rem;
 
-  opacity: 0.6;
+  color: var(--muted);
 }
 
 
@@ -116,10 +116,13 @@
    ========================================================= */
 
 ion-card {
+  --background: var(--surface);
+  --color: var(--ink);
   border-radius: 14px;
 }
 
 ion-card-title {
+  --color: var(--ink);
   font-size: 1.15rem;
   font-weight: 700;
 }
@@ -149,7 +152,7 @@ ion-card-title {
 }
 
 .status-row span {
-  opacity: 0.78;
+  color: var(--muted);
 }
 
 .status-row strong {
@@ -164,11 +167,11 @@ ion-card-title {
    ========================================================= */
 
 .active {
-  color: var(--ion-color-success);
+  color: var(--positive);
 }
 
 .suspended {
-  color: var(--ion-color-warning);
+  color: var(--caution);
 }
 
 
@@ -222,7 +225,7 @@ ion-card-title {
 
 .error-card {
   border-left:
-    5px solid var(--ion-color-danger);
+    5px solid var(--problem);
 }
 
 
@@ -247,9 +250,9 @@ ion-card-title {
 
   border-radius: 8px;
 
-  background: var(--ion-color-light);
+  background: var(--panel);
 
-  color: var(--ion-color-dark);
+  color: var(--ink);
 
   text-align: center;
   font-weight: 600;
@@ -278,7 +281,7 @@ ion-card-title {
   font-size: 1rem;
   font-weight: 600;
 
-  opacity: 0.75;
+  color: var(--muted);
 }
 
 
@@ -304,7 +307,7 @@ ion-card-title {
   font-size: 1rem;
   font-weight: 600;
 
-  opacity: 0.75;
+  color: var(--muted);
 }
 
 .no-session {
@@ -312,7 +315,7 @@ ion-card-title {
 
   text-align: center;
 
-  opacity: 0.75;
+  color: var(--muted);
 }
 
 
@@ -338,7 +341,7 @@ ion-card-title {
   font-size: 1rem;
   font-weight: 600;
 
-  opacity: 0.8;
+  color: var(--muted);
 }
 
 .command-grid {
@@ -347,7 +350,7 @@ ion-card-title {
   grid-template-columns:
     repeat(
       auto-fit,
-      minmax(180px, 1fr)
+      minmax(min(180px, 100%), 1fr)
     );
 
   gap: 10px;
@@ -366,19 +369,19 @@ ion-card-title {
 
   border-radius: 8px;
 
-  background: var(--ion-color-step-100);
+  background: var(--panel);
 
   font-size: 0.95rem;
 }
 
 .system-command {
   border-left:
-    4px solid var(--ion-color-warning);
+    4px solid var(--caution);
 }
 
 .gesture-command {
   border-left:
-    4px solid var(--ion-color-success);
+    4px solid var(--positive);
 }
 
 .gestures-grid {
@@ -390,13 +393,21 @@ ion-card-title {
    ACCESIBILIDAD
    ========================================================= */
 
-ion-button:focus-visible {
-  outline:
-    3px solid var(--ion-color-primary);
-
-  outline-offset: 3px;
+.safety-control {
+  width: 100%;
+  min-height: 58px;
+  margin-block: 10px;
+  font-size: 1.1rem;
 }
-
+.safety-control:enabled {
+  background: var(--caution);
+  color: var(--surface);
+}
+.safety-control.resume:enabled { background: var(--positive); }
+.metric-card small { font-size: .95rem; }
+.metric-warning small { color: var(--caution); font-weight: 600; }
+.status-row, .channel-card { flex-wrap: wrap; gap: 8px; }
+.status-row > *, .metric-card, .command-item { min-width: 0; overflow-wrap: anywhere; }
 
 /* =========================================================
    PANTALLAS GRANDES
@@ -498,13 +509,13 @@ ion-button:focus-visible {
   border-radius: 10px;
 
   background:
-    var(--ion-color-step-100);
+    var(--panel);
 }
 
 .metric-card span {
-  font-size: 0.85rem;
+  font-size: 1rem;
 
-  opacity: 0.7;
+  color: var(--muted);
 }
 
 .metric-card strong {
@@ -514,7 +525,7 @@ ion-button:focus-visible {
 
 .metric-warning {
   border-left:
-    4px solid var(--ion-color-warning);
+    4px solid var(--caution);
 }
 
 
@@ -546,11 +557,11 @@ ion-button:focus-visible {
   border-radius: 8px;
 
   background:
-    var(--ion-color-step-100);
+    var(--panel);
 }
 
 .channel-card span {
-  opacity: 0.75;
+  color: var(--muted);
 }
 
 .channel-card strong {
@@ -571,4 +582,9 @@ ion-button:focus-visible {
     grid-template-columns: 1fr;
   }
 
+}
+@media (max-width: 420px) {
+  .metrics-grid { grid-template-columns: minmax(0, 1fr); }
+  .status-row { flex-direction: column; align-items: flex-start; }
+  .status-row strong { text-align: left; }
 }

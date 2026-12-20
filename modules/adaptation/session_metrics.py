@@ -540,7 +540,7 @@ class SessionMetrics:
             )
 
     def snapshot(
-        self
+        self, *, now=None
     ):
         """
         Devuelve una copia estable
@@ -551,7 +551,7 @@ class SessionMetrics:
 
             return {
                 "duration_seconds":
-                    self.get_duration(),
+                    self.get_duration() if now is None else max(0.0, now - self.started_at),
 
                 "total_events":
                     self.total_events,

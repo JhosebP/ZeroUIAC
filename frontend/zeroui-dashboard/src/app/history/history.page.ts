@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { afterNextRender, Component, DestroyRef, ElementRef, inject, Injector, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
@@ -7,6 +7,7 @@ import { Fatigue } from '../core/models/indicators.model';
 import { FatigueComponent } from '../core/fatigue.component';
 
 interface Summary {
+  active_seconds?: number | null; suspended_seconds?: number | null; idle_seconds?: number | null;
   session_id: string; started_at: string; ended_at: string; duration_seconds: number | null;
   total_events: number | null; error_events: number | null; fatigue: Fatigue;
 }
@@ -31,16 +32,22 @@ interface Detail extends Summary { metrics: Record<string, number> }
         @if (p.excluded_count) { <p>{{ p.excluded_count }} registros excluidos de esta página.</p> }
         <div class="actions">
           @for (s of p.items; track s.session_id) {
-            <button class="secondary" [disabled]="busy()" (click)="show(s.session_id)">
-              {{ s.started_at | date:'dd/MM/yyyy HH:mm:ss' }} · {{ s.duration_seconds ?? '—' }} s
+            <button class="secondary" [disabled]="busy()" (click)="show(s.session_id)"
+                    [attr.aria-expanded]="detail()?.session_id === s.session_id"
+                    [attr.aria-label]="'Ver sesión ' + ($index + 1) + ' del ' + (s.started_at | date:'dd/MM/yyyy HH:mm:ss') + ' · ' + formatDuration(s.duration_seconds) + ' s'">
+              {{ s.started_at | date:'dd/MM/yyyy HH:mm:ss' }} · {{ formatDuration(s.duration_seconds) }} s
             </button>
           } @empty { <p>No hay sesiones disponibles en esta página.</p> }
         </div>
       }
       @if (detail(); as d) {
-        <section class="sheet">
-          <h2>Sesión del {{ d.started_at | date:'dd/MM/yyyy HH:mm:ss' }}</h2>
-          <p>Fin {{ d.ended_at | date:'dd/MM/yyyy HH:mm:ss' }} · Duración {{ d.duration_seconds ?? '—' }} s</p>
+        <section class="sheet" aria-labelledby="history-title">
+          <h2 id="history-title" tabindex="-1">Sesión del {{ d.started_at | date:'dd/MM/yyyy HH:mm:ss' }}</h2>
+          <p>Fin {{ d.ended_at | date:'dd/MM/yyyy HH:mm:ss' }} · Duración total {{ formatDuration(d.duration_seconds) }} s</p>
+          <p>Tiempo activo sin suspensión {{ formatDuration(d.active_seconds) }} s · Tiempo suspendido {{ formatDuration(d.suspended_seconds) }} s</p>
+          <p>El tiempo activo incluye periodos sin interacción.</p>
+          <p>Inactividad del último segmento activo al cierre {{ formatDuration(d.idle_seconds) }} s
+            (desde el último evento o el inicio del segmento, sin acumular).</p>
           <p>Eventos {{ d.total_events ?? '—' }} · Acciones {{ d.metrics['action_events'] ?? '—' }} · Errores {{ d.error_events ?? '—' }}</p>
           <p>Cambios de canal {{ d.metrics['channel_switches'] ?? '—' }} · Correcciones {{ d.metrics['correction_events'] ?? '—' }}
             · Arrastres completados {{ d.metrics['drag_successes'] ?? '—' }} · Fallidos {{ d.metrics['drag_failures'] ?? '—' }}</p>
@@ -52,6 +59,8 @@ interface Detail extends Summary { metrics: Record<string, number> }
   `
 })
 export class HistoryPage {
+  private host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private injector = inject(Injector);
   private http = inject(HttpClient);
   private destroy = inject(DestroyRef);
   engine = inject(ControlService).context()?.scope === 'engine';
@@ -62,6 +71,11 @@ export class HistoryPage {
 
   constructor() {
     if (this.engine) this.load(null);
+  }
+
+  formatDuration(seconds: number | null | undefined): string {
+    if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—';
+    return Number(seconds.toFixed(2)).toString();
   }
 
   private read<T>(path: string, body: object, display: (value: T) => void) {
@@ -84,6 +98,14 @@ export class HistoryPage {
   }
 
   show(session_id: string) {
-    this.read<Detail>('detail', {session_id}, d => this.detail.set(d));
+    const origin = document.activeElement;
+    this.read<Detail>('detail', {session_id}, d => {
+      this.detail.set(d);
+      afterNextRender(() => {
+        if (document.activeElement === origin || document.activeElement === document.body) {
+          this.host.nativeElement.querySelector<HTMLElement>('#history-title')?.focus();
+        }
+      }, {injector: this.injector});
+    });
   }
 }

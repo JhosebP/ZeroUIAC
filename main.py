@@ -1,5 +1,6 @@
 from application.interaction.engine_resources import EngineResources, stop_interaction
 import argparse
+import math
 from pathlib import Path
 
 from application.profiles.execution_context import execution_context
@@ -118,6 +119,106 @@ from presentation.api import create_app
 from presentation.api.server import LocalApiServer
 from presentation.overlay.command_help import get_command_catalog
 
+def _valid_metric_number(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def format_metric_rate(numerator, denominator, rate=None):
+    """Present a rate only when its real denominator is positive."""
+    if not _valid_metric_number(denominator) or denominator <= 0:
+        return "No evaluable"
+    if _valid_metric_number(numerator) and numerator >= 0:
+        value = numerator / denominator
+    elif _valid_metric_number(rate) and rate >= 0:
+        value = rate
+    else:
+        return "No evaluable"
+    return f"{value * 100:.2f}%"
+
+
+def _sum_metric_counts(*values):
+    if all(_valid_metric_number(value) for value in values):
+        return sum(values)
+    return None
+
+
+def print_outcome_summary(outcome_summary):
+    action_attempts = outcome_summary.get("action_attempts")
+    action_successes = outcome_summary.get("action_successes")
+    drag_successes = outcome_summary.get("drag_successes")
+    drag_failures = outcome_summary.get("drag_failures")
+    drag_completed = _sum_metric_counts(drag_successes, drag_failures)
+    cursor_samples = outcome_summary.get("cursor_samples")
+    correction_events = outcome_summary.get("correction_events")
+
+    print("")
+    print("==============================")
+    print("   RESULTADOS INTERACCION")
+    print("==============================")
+
+    print(
+        "Acciones intentadas: "
+        f"{action_attempts}"
+    )
+
+    print(
+        "Acciones correctas: "
+        f"{action_successes}"
+    )
+
+    print(
+        "Acciones fallidas: "
+        f"{outcome_summary.get('action_failures')}"
+    )
+
+    print(
+        "Tasa exito acciones: "
+        f"{format_metric_rate(action_successes, action_attempts, outcome_summary.get('action_success_rate'))}"
+    )
+
+    print(
+        "Arrastres intentados: "
+        f"{outcome_summary.get('drag_attempts')}"
+    )
+
+    print(
+        "Arrastres correctos: "
+        f"{drag_successes}"
+    )
+
+    print(
+        "Arrastres fallidos: "
+        f"{drag_failures}"
+    )
+
+    print(
+        "Tasa exito arrastre: "
+        f"{format_metric_rate(drag_successes, drag_completed, outcome_summary.get('drag_success_rate'))}"
+    )
+
+    print(
+        "Muestras cursor: "
+        f"{cursor_samples}"
+    )
+
+    print(
+        "Correcciones detectadas: "
+        f"{correction_events}"
+    )
+
+    print(
+        "Tasa correcciones: "
+        f"{format_metric_rate(correction_events, cursor_samples, outcome_summary.get('correction_rate'))}"
+    )
+
+    print("==============================")
+    print("")
+
+
 def print_session_summary(
     summary
 ):
@@ -158,12 +259,16 @@ def print_session_summary(
         )
     )
 
-    error_rate = (
+    error_rate = format_metric_rate(
         metrics.get(
-            "error_rate",
-            0.0
-        )
-        * 100
+            "error_events"
+        ),
+        metrics.get(
+            "total_events"
+        ),
+        metrics.get(
+            "error_rate"
+        ),
     )
 
     print("")
@@ -175,6 +280,11 @@ def print_session_summary(
         "Duracion: "
         f"{duration:.1f} segundos"
     )
+    if "active_seconds" in metrics:
+        print(f"Tiempo no suspendido: {metrics['active_seconds']:.1f} s · "
+              f"Suspendido: {metrics['suspended_seconds']:.1f} s")
+        if "idle_seconds" in metrics:
+            print(f"Inactividad del segmento al cierre: {metrics['idle_seconds']:.1f} s")
 
     print(
         "Eventos: "
@@ -198,7 +308,7 @@ def print_session_summary(
 
     print(
         "Tasa de error: "
-        f"{error_rate:.2f}%"
+        f"{error_rate}"
     )
 
     print(
@@ -271,6 +381,16 @@ def print_adaptation_summary(result):
     def number(value, digits=2):
         return "no disponible" if value is None else f"{value:.{digits}f}"
 
+    def rate(value, evaluable=None, digits=2):
+        if evaluable is False or value is None:
+            return "No evaluable"
+        return f"{value:.{digits}f}"
+
+    def action_label(value):
+        if value is None:
+            return "ninguna"
+        return getattr(value, "name", str(value))
+
     def transition(before, after, attribute):
         return (
             f"{number(getattr(before, attribute, None))} -> "
@@ -281,24 +401,75 @@ def print_adaptation_summary(result):
         "Error voz", "Actividad", "Cambios de canal",
         "Canal dominante", "Etapa sesión",
     )
-    reward = (
-        "pendiente (primera adaptación)"
-        if result.reward is None else number(result.reward, 3)
-    )
+    is_no_change = action_label(result.action) == "NO_CHANGE"
+    evaluation_status = getattr(result, "evaluation_status", "not_evaluated")
+    evaluation_labels = {
+        "confirmed": "confirmada",
+        "discarded": "descartada",
+        "rollback": "revertida",
+        "rejected": "rechazada",
+        "not_evaluated": "sin evaluación",
+    }
+    evaluated_action = getattr(result, "evaluated_action", None)
+    if evaluated_action is not None:
+        evaluated_text = (
+            f"{action_label(evaluated_action)} "
+            f"({evaluation_labels.get(evaluation_status, evaluation_status)})"
+        )
+    elif evaluation_status != "not_evaluated":
+        evaluated_text = evaluation_labels.get(evaluation_status, evaluation_status)
+    else:
+        evaluated_text = "ninguna"
+    if result.reward is None:
+        if evaluation_status in ("discarded", "rollback", "rejected"):
+            reward = (
+                f"no disponible (transición evaluada "
+                f"{evaluation_labels.get(evaluation_status, evaluation_status)})"
+            )
+        elif is_no_change:
+            reward = "pendiente de confirmar (transición NO_CHANGE recién propuesta)"
+        else:
+            reward = "pendiente de confirmar (acción recién propuesta)"
+    else:
+        reward = f"{number(result.reward, 3)} (transición evaluada confirmada"
+        if evaluated_action is not None:
+            reward += f": {action_label(evaluated_action)}"
+        reward += ")"
+    if result.changed:
+        provisional_text = "aplicado"
+    elif is_no_change:
+        provisional_text = "no aplicado (NO_CHANGE)"
+    else:
+        provisional_text = "no aplicado"
     lines = ["", "[ADAPTACIÓN]", f"state_key: {result.state_key}", "Estado:"]
     lines.extend(
         f"  {label}: {value}"
         for label, value in zip(state_labels, result.state_key)
     )
     lines.extend([
+        f"Transición evaluada: {evaluated_text}",
+        f"Acción propuesta: {action_label(result.action)}",
+        f"Cambio provisional: {provisional_text}",
+    ])
+    if getattr(result, "last_discarded_action", None) is not None or getattr(
+            result, "last_discard_status", None) is not None:
+        restored = ("confirmada" if getattr(result, "last_restored", None)
+                    else "no confirmada")
+        lines.append(
+            f"Último descarte: {action_label(getattr(result, 'last_discarded_action', None))} "
+            f"(estado: {getattr(result, 'last_discard_status', None) or 'desconocido'}; "
+            f"diagnóstico: {getattr(result, 'last_discard_diagnostic', None) or 'no disponible'}; "
+            f"restauración: {restored})"
+        )
+    lines.extend([
         "Resultados ventana:",
-        f"  Fallos acciones: {number(result.action_failure_rate)}",
-        f"  Fallos arrastre: {number(result.drag_failure_rate)}",
-        f"  Correcciones cursor: {number(result.correction_rate)}",
+        f"  Fallos acciones: {rate(result.action_failure_rate, result.action_failure_evaluable)}",
+        f"  Fallos arrastre: {rate(result.drag_failure_rate, result.drag_failure_evaluable)}",
+        f"  Correcciones cursor: {rate(result.correction_rate, result.correction_evaluable)}",
         f"  Fatiga: {number(result.fatigue_score)}",
         "Q-learning:",
         f"  Recompensa: {reward}",
-        f"  Acción elegida: {result.action.name}",
+        f"  Acción elegida: {action_label(result.action)}",
         f"  Cambio aplicado: {'Sí' if result.changed else 'No'}",
         "Parámetros:",
     ])
@@ -392,13 +563,21 @@ def _run_engine(mark_safety, context, paths, tracker):
     return status
 
 
+STARTUP_BANNER = (
+    "",
+    "==============================",
+    "          ZeroUI-AC",
+    "==============================",
+    "",
+)
+
+
+def print_startup_banner():
+    print("\n".join(STARTUP_BANNER))
+
+
 def _run_authorized(mark_safety, context, paths, interaction_outcome_tracker, consent):
-    print("")
-    print("==============================")
-    print("          ZEROUI-AC")
-    print("          SPRINT 4")
-    print("==============================")
-    print("")
+    print_startup_banner()
 
     calibration_service = context.calibration
     profile = (
@@ -826,9 +1005,28 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
     vision_service.run(check_voice=voice_service.require_running)
 
 
+def print_final_decisions(safety):
+    """Only project aggregate counts and a known action, never journal payloads."""
+    from modules.adaptation.adaptive_actions import AdaptiveAction
+
+    entries = [item for item in safety["history"] if "restored" in item]
+    if not entries:
+        return
+    restored = sum(item["restored"] is True for item in entries)
+    failures = sum(item["restored"] is False for item in entries)
+    last = entries[-1]
+    action = next((a.name for a in AdaptiveAction if a.value == last.get("action")),
+                  "acción no disponible")
+    outcome = "restauración confirmada" if last["restored"] else "fallo de restauración"
+    print(f"Decisiones recientes (máximo 64 entradas del diario) · "
+          f"Descartes restaurados: {restored} · Fallos de restauración: {failures} · "
+          f"Último intento: {action}, {outcome}")
+
+
 def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_manager,
              adaptive_channel_weights, q_learning_agent, q_learning_persistence, adaptive_runtime):
     status = 0
+    safety = None
     try:
 
         safety = adaptive_runtime.safety_status()
@@ -857,6 +1055,13 @@ def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_m
         print(f"Error al finalizar la sesión: {type(error).__name__}")
         return 3
 
+    if safety is not None:
+        try:
+            print_final_decisions(safety)
+        except Exception:
+            # Optional console output must never change persistence or exit status.
+            pass
+
     q_table_snapshot = (
         q_learning_agent
         .get_q_table_snapshot()
@@ -881,68 +1086,7 @@ def _persist(session_manager, interaction_outcome_tracker, adaptive_parameters_m
         .snapshot()
     )
 
-    print("")
-    print("==============================")
-    print("   RESULTADOS INTERACCION")
-    print("==============================")
-
-    print(
-        "Acciones intentadas: "
-        f"{outcome_summary['action_attempts']}"
-    )
-
-    print(
-        "Acciones correctas: "
-        f"{outcome_summary['action_successes']}"
-    )
-
-    print(
-        "Acciones fallidas: "
-        f"{outcome_summary['action_failures']}"
-    )
-
-    print(
-        "Tasa exito acciones: "
-        f"{outcome_summary['action_success_rate'] * 100:.2f}%"
-    )
-
-    print(
-        "Arrastres intentados: "
-        f"{outcome_summary['drag_attempts']}"
-    )
-
-    print(
-        "Arrastres correctos: "
-        f"{outcome_summary['drag_successes']}"
-    )
-
-    print(
-        "Arrastres fallidos: "
-        f"{outcome_summary['drag_failures']}"
-    )
-
-    print(
-        "Tasa exito arrastre: "
-        f"{outcome_summary['drag_success_rate'] * 100:.2f}%"
-    )
-
-    print(
-        "Muestras cursor: "
-        f"{outcome_summary['cursor_samples']}"
-    )
-
-    print(
-        "Correcciones detectadas: "
-        f"{outcome_summary['correction_events']}"
-    )
-
-    print(
-        "Tasa correcciones: "
-        f"{outcome_summary['correction_rate'] * 100:.2f}%"
-    )
-
-    print("==============================")
-    print("")
+    print_outcome_summary(outcome_summary)
 
     adaptive_parameters = (
         adaptive_parameters_manager

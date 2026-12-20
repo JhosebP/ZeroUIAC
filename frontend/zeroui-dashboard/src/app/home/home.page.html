@@ -17,22 +17,15 @@
         Sistema de accesibilidad multimodal
       </p>
 
-      <div class="connection-status">
+      <div class="connection-status" role="status" aria-atomic="true">
 
         @if (connected()) {
-        
-          <span class="connection-online">
-            ● Motor conectado
-          </span>
-        
+          <span class="connection-online">Motor conectado</span>
+        } @else if (error()) {
+          <span class="connection-offline">Motor desconectado</span>
         } @else {
-        
-          <span class="connection-offline">
-            ● Motor desconectado
-          </span>
-        
+          <span>Comprobando conexión…</span>
         }
-      
       </div>
 
       <div class="refresh-info">
@@ -59,7 +52,7 @@
 
     @if (error()) {
 
-      <ion-card class="error-card">
+      <ion-card class="error-card" role="alert">
 
         <ion-card-header>
 
@@ -89,7 +82,12 @@
 
     }
 
-<div class="dashboard-grid">
+    <p id="safety-help" class="notice">
+      Suspender detiene las acciones y mantiene la escucha. Para salir, elige
+      <strong>Retirar permisos y salir</strong> en la ventana nativa de ZeroUI-AC.
+      Desvincular solo revoca el control web.
+    </p>
+    <div class="dashboard-grid">
 
   <div class="dashboard-column">
 
@@ -114,7 +112,7 @@
               <span>Estado</span>
 
               <strong
-                [class.active]="currentStatus.active"
+                role="status" [class.active]="currentStatus.active"
                 [class.suspended]="currentStatus.suspended"
               >
                 {{
@@ -174,32 +172,12 @@
             Control de ZeroUI
           </h2>
 
-          @if (currentStatus.active) {
-
-            <ion-button
-              expand="block"
-              size="large"
-              color="warning"
-              [disabled]="actionLoading()"
-              (click)="suspendZeroUi()"
-            >
-              Suspender ZeroUI
-            </ion-button>
-
-          }
-
-          @if (currentStatus.suspended) {
-
-            <ion-button
-              expand="block"
-              size="large"
-              color="success"
-              [disabled]="actionLoading()"
-              (click)="activateZeroUi()"
-            >
-              Activar ZeroUI
-            </ion-button>
-
+          @if (currentStatus.active || currentStatus.suspended) {
+            <button type="button" class="safety-control" aria-describedby="safety-help"
+                    [class.resume]="currentStatus.suspended" [disabled]="actionLoading()"
+                    (click)="currentStatus.suspended ? activateZeroUi() : suspendZeroUi()">
+              {{ currentStatus.suspended ? 'Activar ZeroUI' : 'Suspender ZeroUI' }}
+            </button>
           }
 
           @if (!currentStatus.commands_visible) {
@@ -242,7 +220,7 @@
 
         @if (actionLoading()) {
 
-          <div class="action-loading">
+          <div class="action-loading" role="status">
 
             <ion-spinner
               name="crescent">
@@ -258,7 +236,7 @@
 
         @if (actionMessage()) {
 
-          <div class="action-message">
+          <div class="action-message" role="status" aria-atomic="true">
             {{ actionMessage() }}
           </div>
 
@@ -623,37 +601,51 @@
               <div class="metrics-grid">
               
                 <div class="metric-card">
-                  <span>Duración</span>
+                  <span>Duración total (min:s)</span>
                   <strong>
-                    {{ formatDuration(sessionData.duration_seconds ?? 0) }}
+                    {{ formatDuration(sessionData.duration_seconds) }}
                   </strong>
+                </div>
+                <div class="metric-card">
+                  <span>Tiempo activo sin suspensión (min:s)</span>
+                  <strong>{{ formatDuration(sessionData.active_seconds) }}</strong>
+                  <small>Incluye periodos sin interacción.</small>
+                </div>
+                <div class="metric-card">
+                  <span>Tiempo suspendido (min:s)</span>
+                  <strong>{{ formatDuration(sessionData.suspended_seconds) }}</strong>
+                </div>
+                <div class="metric-card">
+                  <span>Inactividad del segmento actual (min:s)</span>
+                  <strong>{{ formatDuration(sessionData.idle_seconds) }}</strong>
+                  <small>Desde el último evento o el inicio del segmento.</small>
                 </div>
               
                 <div class="metric-card">
                   <span>Eventos</span>
                   <strong>
-                    {{ sessionData.total_events ?? 0 }}
+                    {{ sessionData.total_events ?? '—' }}
                   </strong>
                 </div>
               
                 <div class="metric-card">
                   <span>Acciones</span>
                   <strong>
-                    {{ sessionData.action_events ?? 0 }}
+                    {{ sessionData.action_events ?? '—' }}
                   </strong>
                 </div>
               
                 <div class="metric-card">
                   <span>Cursor</span>
                   <strong>
-                    {{ sessionData.cursor_events ?? 0 }}
+                    {{ sessionData.cursor_events ?? '—' }}
                   </strong>
                 </div>
               
                 <div class="metric-card">
                   <span>Cambios canal</span>
                   <strong>
-                    {{ sessionData.channel_switches ?? 0 }}
+                    {{ sessionData.channel_switches ?? '—' }}
                   </strong>
                 </div>
               
@@ -678,24 +670,22 @@
                   <span>Errores</span>
               
                   <strong>
-                    {{ sessionData.error_events ?? 0 }}
+                    {{ sessionData.error_events ?? '—' }}
                   </strong>
                 </div>
               
                 <div
                   class="metric-card"
-                  [class.metric-warning]="(sessionData.error_rate ?? 0) > 0"
+                  [class.metric-warning]="errorRateWarning(sessionData)"
                 >
                   <span>Tasa de error</span>
               
                   <strong>
-                    {{
-                      (
-                        (sessionData.error_rate ?? 0)
-                        * 100
-                      ).toFixed(2)
-                    }} %
+                    {{ errorRateText(sessionData) }}
                   </strong>
+                    @if (errorRateWarning(sessionData)) {
+                      <small>Atención · Revisa los errores de la sesión.</small>
+                    }
                 </div>
               
               </div>

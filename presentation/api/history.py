@@ -25,6 +25,9 @@ class Summary(DTO):
     started_at: str
     ended_at: str
     duration_seconds: float | None
+    active_seconds: float | None
+    suspended_seconds: float | None
+    idle_seconds: float | None
     total_events: int | None
     error_events: int | None
     fatigue: Fatigue
@@ -59,10 +62,13 @@ def history_router(context):
         fatigue = doc["fatigue"]
         common = dict(session_id=identifier, started_at=doc["started_at"], ended_at=doc["ended_at"],
                       duration_seconds=metrics.get("duration_seconds"), total_events=metrics.get("total_events"),
+                      active_seconds=metrics.get("active_seconds"),
+                      suspended_seconds=metrics.get("suspended_seconds"),
+                      idle_seconds=metrics.get("idle_seconds"),
                       error_events=metrics.get("error_events"), fatigue=Fatigue(
                           level=fatigue["level"], score=fatigue["score"],
                           components=fatigue.get("components", {}),
-                          coverage="unavailable" if fatigue["score"] is None else "unknown"))
+                          coverage=fatigue.get("coverage", "unknown")))
         if not detail:
             return Summary(**common)
         allowed = COUNT_METRICS | NUMERIC_METRICS | RATES | set(getattr(storage, "COUNTERS", ()))

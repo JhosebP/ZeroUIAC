@@ -13,6 +13,9 @@ export interface SessionMetrics {
   started_at?: string;
 
   duration_seconds?: number;
+  active_seconds?: number;
+  suspended_seconds?: number;
+  idle_seconds?: number;
 
   total_events?: number;
   action_events?: number;

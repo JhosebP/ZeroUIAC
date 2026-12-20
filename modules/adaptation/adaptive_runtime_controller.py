@@ -49,6 +49,16 @@ class AdaptationStepResult:
     action_failure_rate: object = None
     drag_failure_rate: object = None
     correction_rate: object = None
+    # Presentation metadata. Defaults preserve older callers/tests.
+    evaluated_action: object = None
+    evaluation_status: str = "not_evaluated"
+    action_failure_evaluable: object = None
+    drag_failure_evaluable: object = None
+    correction_evaluable: object = None
+    last_discarded_action: object = None
+    last_discard_status: object = None
+    last_discard_diagnostic: object = None
+    last_restored: object = None
 
 
 class AdaptiveRuntimeController:
@@ -208,6 +218,7 @@ class AdaptiveRuntimeController:
 
         self._last_reward = None
         self._last_error = None
+        self._last_discard = None
 
     @property
     def is_running(self):
@@ -319,7 +330,8 @@ class AdaptiveRuntimeController:
         with (mode.processing(finalizing=True) if mode else nullcontext()):
             with self._lock:
                 if self._safety.enabled != enabled or self._safety.blocked:
-                    self._discard("disabled" if not enabled else "restart")
+                    self._discard("disabled" if not enabled else "restart",
+                                  diagnostic="disabled" if not enabled else "restart")
                     self._baseline_snapshot = None
                     self._safety.enabled = enabled
                     self._safety.record("waiting" if enabled else "disabled", "application")
@@ -330,7 +342,7 @@ class AdaptiveRuntimeController:
         if pending and configuration(self.action_applier) != pending["provisional"]:
             self._safety.enabled = False
             self._last_error = "Configuración adaptativa no verificable"
-            self._discard("critical")
+            self._discard("critical", diagnostic="configuration_drift")
             self._baseline_snapshot = None
             return True
         return False
@@ -342,7 +354,7 @@ class AdaptiveRuntimeController:
             if self._reject_drift():
                 return
             if self._safety.current and self._clock() > self._safety.current["expires"]:
-                self._discard("expired")
+                self._discard("expired", diagnostic="expired_evidence")
                 self._baseline_snapshot = None
 
     def _allowed(self, snapshot):
@@ -375,14 +387,54 @@ class AdaptiveRuntimeController:
 
     def _before_activation(self):
         with self._lock:
-            self._discard("reactivation")
+            self._discard("reactivation", diagnostic="suspension_reactivation")
+
+    def _evidence_diagnostic(self, snapshot, baseline, delta):
+        evidence = snapshot.get("evidence")
+        if evidence is None:
+            return "insufficient_evidence"
+        gap = evidence.get("gap_reason")
+        if gap == "consumption_unverified":
+            return "unverified_consumption"
+        if evidence.get("expired"):
+            return "expired_evidence"
+        if evidence.get("pending_operations"):
+            return "pending_operations"
+        if evidence.get("technical_gap") or evidence.get("truncated"):
+            return "technically_invalid_evidence"
+        if evidence.get("suspended"):
+            return "suspension_reactivation"
+        if snapshot.get("session_id") != baseline.get("session_id"):
+            return "incompatible_windows"
+        previous = baseline.get("evidence", {})
+        if evidence.get("generation") != previous.get("generation"):
+            return "incompatible_windows"
+        try:
+            elapsed = evidence["window_end"] - baseline.get("applied_at", previous["window_end"])
+        except (KeyError, TypeError):
+            return "incompatible_windows"
+        if elapsed < 0:
+            return "incompatible_windows"
+        if elapsed > self.adaptation_interval_seconds + self.worker_poll_seconds:
+            return "expired_evidence"
+        if (self._pending_id is not None
+                and snapshot.get("reward_period", {}).get("id") != self._pending_id):
+            return "incompatible_windows"
+        if not evidence.get("eligible"):
+            if evidence.get("opportunities", 0) < self.min_user_events:
+                return "insufficient_evidence"
+            return "invalid_reference"
+        if delta < self.min_user_events:
+            return "insufficient_evidence"
+        return "invalid_reference"
 
     def _eligible(self, snapshot, outcomes):
         baseline = self._baseline_snapshot
         if self._reject_drift():
             return False
         evidence = snapshot.get("evidence")
-        enough = self._user_event_delta(baseline, snapshot) >= self.min_user_events
+        delta = self._user_event_delta(baseline, snapshot)
+        enough = delta >= self.min_user_events
         if evidence is not None:
             # A delayed worker cannot validate an old adjustment with fresh,
             # unrelated observations. Allow one polling period of scheduling lag.
@@ -399,9 +451,12 @@ class AdaptiveRuntimeController:
             return True
         # Expired evidence cannot be reused for a later provisional action.
         if evidence is not None:
+            diagnostic = self._evidence_diagnostic(snapshot, baseline, delta)
             if self._safety.current:
                 self._safety.current["after"] = observation(snapshot, self._safety.profile)
-            self._discard("insufficient_or_invalid")
+            gap = evidence.get("gap_reason")
+            details = {"gap_reason": gap} if gap else {}
+            self._discard("insufficient_or_invalid", diagnostic=diagnostic, **details)
             self._baseline_snapshot = snapshot
             self._baseline_outcome_snapshot = outcomes
             self._last_adaptation_time = self._clock()
@@ -843,20 +898,34 @@ class AdaptiveRuntimeController:
         self._pending_id = None
         self._previous_state = self._previous_action = self._origin = None
 
-    def _discard(self, reason="cancelled", status="discarded"):
+    def _discard(self, reason="cancelled", status="discarded", *, diagnostic=None, **details):
         if self._origin is None:
             return
+        pending = self._safety.current
+        discarded_action = pending.get("action") if isinstance(pending, dict) else None
         try:
             self._restore()
         except Exception as error:
             self._safety.blocked = True
             self._safety.enabled = False
-            self._safety.record("restore_error", type(error).__name__)
+            self._safety.record("restore_error", type(error).__name__,
+                                diagnostic="restore_failure", restored=False)
             if not self._last_error:
                 self._last_error = f"Restauración adaptativa fallida: {type(error).__name__}"
             raise
         self._safety.blocked = False
-        self._safety.record(status, reason)
+        record = dict(details)
+        if diagnostic is not None:
+            record["diagnostic"] = diagnostic
+        record["restored"] = True
+        self._safety.record(status, reason, **record)
+        self._last_discard = {
+            "action": discarded_action,
+            "status": status,
+            "reason": reason,
+            "diagnostic": diagnostic,
+            "restored": True,
+        }
         if self.system_mode_manager is not None and (
                 self._safety.current is None or self._safety.current["changed"] or reason == "critical"):
             self.system_mode_manager.invalidate_motion()
@@ -889,7 +958,7 @@ class AdaptiveRuntimeController:
                 self._baseline_snapshot = None
                 if not self._safety.blocked:
                     try:
-                        self._discard("transaction_error")
+                        self._discard("transaction_error", diagnostic="transaction_error")
                     except Exception as restore:
                         error.add_note(f"Restauración fallida: {type(restore).__name__}")
                 raise
@@ -906,8 +975,118 @@ class AdaptiveRuntimeController:
             yield mode.boundary.permits(terminal=terminal)
 
     def _cancel_closing(self):
-        self._discard("closing")
+        self._discard("closing", diagnostic="closing_cancellation")
         self._baseline_snapshot = None
+
+    def _record_diagnostic(self, status, reason, **details):
+        history = self._safety.history
+        if history:
+            last = history[-1]
+            if (last.get("status") == status and last.get("reason") == reason
+                    and all(last.get(key) == value for key, value in details.items())):
+                return
+        self._safety.record(status, reason, **details)
+
+    @staticmethod
+    def _source_for_action(action):
+        if isinstance(action, str):
+            parts = action.split("_")
+            if len(parts) == 3 and parts[2] == "sensitivity":
+                return parts[1]
+            if len(parts) == 3 and parts[2] == "weight":
+                return parts[1]
+        return None
+
+    def _reference_diagnostic(self, snapshot, before, after):
+        evidence = snapshot.get("evidence") or {}
+        gap = evidence.get("gap_reason")
+        if gap == "consumption_unverified":
+            return "unverified_consumption"
+        if evidence.get("pending_operations"):
+            return "pending_operations"
+        if evidence.get("expired"):
+            return "expired_evidence"
+        if evidence.get("technical_gap") or evidence.get("truncated"):
+            return "technically_invalid_evidence"
+        if evidence.get("suspended"):
+            return "suspension_reactivation"
+        before = before or {}
+        after = after or {}
+        if (before.get("session") != after.get("session")
+                or before.get("generation") != after.get("generation")
+                or before.get("signal_version") != after.get("signal_version")
+                or before.get("channels") != after.get("channels")
+                or before.get("profile") != after.get("profile")
+                or before.get("observed") != after.get("observed")):
+            return "incompatible_windows"
+        if self._review is automatic_review:
+            if not valid_reference(before) or not valid_reference(after):
+                return "invalid_reference"
+            if not comparable(before, after) or after.get("since") != before.get("sequence"):
+                return "incompatible_windows"
+        elif not comparable(before, after):
+            if not before.get("eligible") or not after.get("eligible"):
+                return "invalid_reference"
+            return "incompatible_windows"
+        return "review_discard"
+
+    def _verdict_diagnostic(self, snapshot, verdict):
+        pending = self._safety.current
+        if verdict == Verdict.DETERIORATION:
+            return "deterioration"
+        if verdict == Verdict.CRITICAL:
+            if (pending is not None
+                    and configuration(self.action_applier) != pending.get("provisional")):
+                return "configuration_drift"
+            return "critical_evidence"
+        if pending is None:
+            return "invalid_reference"
+        after = pending.get("after") or observation(snapshot, self._safety.profile)
+        if not pending.get("changed"):
+            return self._reference_diagnostic(snapshot, pending.get("before"), after)
+        source = self._source_for_action(pending.get("action"))
+        try:
+            available = self._available() if self._available else after.get("observed")
+        except Exception:
+            available = ()
+        if source is None or source not in (available or ()):
+            return "invalid_reference"
+        before = pending.get("before")
+        if "evidence" in snapshot and not comparable(before, after):
+            return self._reference_diagnostic(snapshot, before, after)
+        return self._reference_diagnostic(snapshot, before, after)
+
+    def _seal_diagnostic(self, snapshot, pending):
+        if pending is None:
+            return "invalid_reference"
+        if self._pending_id != pending.get("transition"):
+            return "incompatible_windows"
+        if pending.get("owner") != str(getattr(self.checkpoint, "profile_id", None)):
+            return "incompatible_windows"
+        if configuration(self.action_applier) != pending.get("provisional"):
+            return "configuration_drift"
+        if "evidence" in snapshot:
+            try:
+                if self._clock() > pending["expires"]:
+                    return "expired_evidence"
+            except (KeyError, TypeError):
+                return "incompatible_windows"
+            evidence = snapshot.get("evidence") or {}
+            gap = evidence.get("gap_reason")
+            if gap == "consumption_unverified":
+                return "unverified_consumption"
+            if evidence.get("expired"):
+                return "expired_evidence"
+            if evidence.get("pending_operations"):
+                return "pending_operations"
+            if evidence.get("technical_gap") or evidence.get("truncated"):
+                return "technically_invalid_evidence"
+            if evidence.get("suspended"):
+                return "suspension_reactivation"
+            if not evidence.get("eligible"):
+                return "invalid_reference"
+            return "incompatible_windows"
+        return "incompatible_windows"
 
     def _seal(self, snapshot):
         # The mode barrier serializes suspension and configuration publication.
@@ -922,7 +1101,7 @@ class AdaptiveRuntimeController:
             valid = self.session_manager.seal_reward_period(
                 snapshot, self._pending_id, revision, pending["expires"])
         if not valid:
-            self._discard("stale_evidence")
+            self._discard("stale_evidence", diagnostic=self._seal_diagnostic(snapshot, pending))
             self._baseline_snapshot = None
         return valid
 
@@ -953,7 +1132,9 @@ class AdaptiveRuntimeController:
             if verdict == Verdict.CRITICAL:
                 self._safety.enabled = False
                 self._last_error = "Configuración adaptativa no verificable"
-            self._discard(verdict.value, "rollback" if verdict == Verdict.DETERIORATION else "discarded")
+            self._discard(verdict.value,
+                          "rollback" if verdict == Verdict.DETERIORATION else "discarded",
+                          diagnostic=self._verdict_diagnostic(snapshot, verdict))
             self._baseline_snapshot = None
             return None, None
         context = self._build_reward_context(
@@ -985,6 +1166,24 @@ class AdaptiveRuntimeController:
         self._last_reward = reward
         return reward, context
 
+    def _rate_availability(self, snapshot, previous_outcome, current_outcome, *, period_used):
+        action_attempts = self._counter_delta(previous_outcome, current_outcome, "action_attempts")
+        completed_drags = (
+            self._counter_delta(previous_outcome, current_outcome, "drag_successes")
+            + self._counter_delta(previous_outcome, current_outcome, "drag_failures")
+        )
+        period = snapshot.get("reward_period")
+        if period_used and period is not None:
+            correction_samples = period.get("vectors", 0)
+        else:
+            correction_samples = self._counter_delta(
+                previous_outcome, current_outcome, "cursor_samples")
+        return {
+            "action_failure_evaluable": action_attempts > 0,
+            "drag_failure_evaluable": completed_drags > 0,
+            "correction_evaluable": correction_samples > 0,
+        }
+
     def step(
         self,
         force=False
@@ -1009,7 +1208,7 @@ class AdaptiveRuntimeController:
             self._baseline_snapshot = self._session_snapshot()
             self._baseline_outcome_snapshot = self._get_outcome_snapshot(self._baseline_snapshot)
             self._last_adaptation_time = self._clock()
-            self._discard()
+            self._discard(diagnostic="suspension_reactivation")
             # Do not credit a pre-suspension action with a post-resume reward.
             self._previous_state = None
             self._previous_action = None
@@ -1035,7 +1234,7 @@ class AdaptiveRuntimeController:
             )
 
             if snapshot is None:
-                self._discard("session_ended")
+                self._discard("session_ended", diagnostic="session_ended")
                 self._baseline_snapshot = None
                 return None
 
@@ -1089,16 +1288,27 @@ class AdaptiveRuntimeController:
             )
 
             if fatigue.score is None:
-                self._discard()
+                self._discard(diagnostic="insufficient_evidence")
                 return None
+            pending_before = self._safety.current
             reward, context = self._evaluate(
                 snapshot, outcome_snapshot, current_state, terminal=False
             )
             if self._baseline_snapshot is None or self._pending_id is not None:
                 return None
+            evaluated_action = None
+            evaluation_status = "not_evaluated"
+            if reward is not None:
+                evaluation_status = "confirmed"
+                if isinstance(pending_before, dict) and pending_before.get("action"):
+                    try:
+                        evaluated_action = AdaptiveAction(pending_before["action"])
+                    except ValueError:
+                        evaluated_action = pending_before["action"]
             if self._review is automatic_review and not valid_reference(
                     observation(snapshot, self._safety.profile)):
-                self._safety.record("waiting", "invalid_reference")
+                self._record_diagnostic("waiting", "invalid_reference",
+                                        diagnostic="invalid_reference")
                 return None
             mode = self.system_mode_manager
             if mode is not None and not mode.boundary.permits():
@@ -1110,7 +1320,7 @@ class AdaptiveRuntimeController:
             self._safety.record("proposed", "agent", transition=self._sequence,
                                 action=action.value if isinstance(action, AdaptiveAction) else None)
             if not isinstance(action, AdaptiveAction) or action not in allowed:
-                self._discard("not_permitted", "rejected")
+                self._discard("not_permitted", "rejected", diagnostic="action_not_permitted")
                 self._baseline_snapshot = None
                 return None
             before = configuration(self.action_applier)
@@ -1125,7 +1335,7 @@ class AdaptiveRuntimeController:
             after = configuration(self.action_applier)
             if (bool(changed) != (action != AdaptiveAction.NO_CHANGE)
                     or after != expected_change(before, action, self.action_applier)):
-                self._discard("unexpected_effect", "rejected")
+                self._discard("unexpected_effect", "rejected", diagnostic="unexpected_effect")
                 self._baseline_snapshot = None
                 return None
             if changed and self.system_mode_manager is not None:
@@ -1139,7 +1349,7 @@ class AdaptiveRuntimeController:
                     self._pending_id, snapshot, required=required,
                     revision=self.system_mode_manager.settings_revision if self.system_mode_manager else None)
                 if boundary is None:
-                    self._discard()
+                    self._discard(diagnostic="incompatible_windows")
                     self._baseline_snapshot = None
                     return None
                 snapshot["applied_at"], snapshot["active_seconds"] = boundary
@@ -1159,6 +1369,7 @@ class AdaptiveRuntimeController:
             weights_after = self._observation_snapshot("channel_weights")
 
             # Reuse the reward context; the first step has no reward yet.
+            base_outcomes = self._baseline_outcome_snapshot or {}
             try:
                 rates = (
                     {
@@ -1168,12 +1379,27 @@ class AdaptiveRuntimeController:
                     }
                     if context is not None
                     else self._window_outcome_rates(
-                        self._baseline_outcome_snapshot or {},
+                        base_outcomes,
                         outcome_snapshot,
                     )
                 )
             except Exception:
                 rates = {}
+            try:
+                availability = self._rate_availability(
+                    snapshot, base_outcomes, outcome_snapshot,
+                    period_used=context is not None,
+                )
+            except Exception:
+                availability = {}
+            discard = self._last_discard
+            self._last_discard = None
+            last_discarded_action = None
+            if discard and discard.get("action"):
+                try:
+                    last_discarded_action = AdaptiveAction(discard["action"])
+                except (TypeError, ValueError):
+                    last_discarded_action = discard.get("action")
 
             self._previous_state = (
                 current_state
@@ -1217,6 +1443,15 @@ class AdaptiveRuntimeController:
                 action_failure_rate=rates.get("action_failure_rate"),
                 drag_failure_rate=rates.get("drag_failure_rate"),
                 correction_rate=rates.get("correction_rate"),
+                evaluated_action=evaluated_action,
+                evaluation_status=evaluation_status,
+                action_failure_evaluable=availability.get("action_failure_evaluable"),
+                drag_failure_evaluable=availability.get("drag_failure_evaluable"),
+                correction_evaluable=availability.get("correction_evaluable"),
+                last_discarded_action=last_discarded_action,
+                last_discard_status=discard.get("status") if discard else None,
+                last_discard_diagnostic=discard.get("diagnostic") if discard else None,
+                last_restored=discard.get("restored") if discard else None,
             )
 
         # External observation runs after committing the step and outside
@@ -1235,7 +1470,7 @@ class AdaptiveRuntimeController:
         with self.system_mode_manager.processing(finalizing=True) as active:
             if not active:
                 with self._lock:
-                    self._discard()
+                    self._discard(diagnostic="closing_cancellation")
                 return None
             if self._rebaseline_after_system_transition():
                 return None
@@ -1249,7 +1484,7 @@ class AdaptiveRuntimeController:
 
         with self._transaction():
             if not self._safety.enabled or self._safety.blocked:
-                self._discard("disabled")
+                self._discard("disabled", diagnostic="disabled")
                 return None
             snapshot = (
                 self._session_snapshot()
@@ -1260,7 +1495,7 @@ class AdaptiveRuntimeController:
             )
 
             if snapshot is None:
-                self._discard("session_ended")
+                self._discard("session_ended", diagnostic="session_ended")
                 self._baseline_snapshot = None
                 return None
 
@@ -1289,7 +1524,7 @@ class AdaptiveRuntimeController:
                 snapshot, outcome_snapshot, current_state, terminal=True
             )
             if reward is None:
-                self._discard()
+                self._discard(diagnostic="insufficient_evidence")
                 return None
 
             self._baseline_snapshot = (
@@ -1355,6 +1590,7 @@ class AdaptiveRuntimeController:
 
             self._last_reward = None
             self._last_error = None
+            self._last_discard = None
 
             self._stop_event.clear()
 
@@ -1403,7 +1639,7 @@ class AdaptiveRuntimeController:
 
         mode = self.system_mode_manager
         with (mode.processing(finalizing=True) if mode else nullcontext()), self._lock:
-            self._discard("stop")
+            self._discard("stop", diagnostic="closing_cancellation")
             self._running = False
             self._thread = None
 
