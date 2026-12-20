@@ -11,7 +11,9 @@ class UnsafeSystemStateError(RuntimeError):
 class SystemModeManager:
     """Shared admission barrier for input processing and suspend/resume."""
 
-    def __init__(self, clock=None, *, release_held_actions=None, on_transition=None, boundary=None):
+    def __init__(self, clock=None, *, release_held_actions=None, on_transition=None, boundary=None,
+                 inputs_pending=None):
+        self._inputs_pending = inputs_pending
         self._on_transition = on_transition
         self._before_activation = None
         self._before_input = None
@@ -156,3 +158,14 @@ class SystemModeManager:
                 yield compatible and self.boundary.permits(terminal=finalizing)
             finally:
                 self._depth -= 1
+                # A failed UP must block the next event, even if the caller
+                # handled the error (e.g. clipboard dispatch). Also drain other
+                # owned inputs, such as a drag concurrent with a failed hotkey.
+                if (not self._depth and not self._suspended and self._inputs_pending
+                        and self._inputs_pending()):
+                    try:
+                        self.suspend()
+                    except UnsafeSystemStateError:
+                        # Keep release_pending. Only a subsequent suspension or
+                        # shutdown may retry. Activation remains blocked.
+                        print("Liberación de entradas sin confirmar. Sistema suspendido.")

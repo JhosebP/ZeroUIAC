@@ -12,11 +12,9 @@ def drag_adapter(monkeypatch):
     user32.SendInput.return_value = 1
     monkeypatch.setattr(adapter.ctypes.windll, "user32", user32)
     monkeypatch.setattr(adapter.pyautogui, "failSafeCheck", Mock())
-    click = Mock()
-    double_click = Mock()
-    monkeypatch.setattr(adapter.pyautogui, "click", click)
-    monkeypatch.setattr(adapter.pyautogui, "doubleClick", double_click)
-    return adapter.MouseController(), user32, click, double_click
+    sleep = Mock()
+    monkeypatch.setattr(adapter, "time", Mock(sleep=sleep))
+    return adapter.MouseController(), user32, sleep
 
 
 def sent_flags(user32):
@@ -24,15 +22,16 @@ def sent_flags(user32):
 
 
 def test_right_click(drag_adapter):
-    mouse, _, click, _ = drag_adapter
+    mouse, user32, _ = drag_adapter
     mouse.right_click()
-    click.assert_called_once_with(button="right")
+    assert sent_flags(user32) == [8, 16]
 
 
 def test_double_click(drag_adapter):
-    mouse, _, _, double_click = drag_adapter
+    mouse, user32, sleep = drag_adapter
     mouse.double_click()
-    double_click.assert_called_once_with(button="left", interval=0.15)
+    assert sent_flags(user32) == [2, 4, 2, 4]
+    sleep.assert_called_once_with(0.15)
 
 
 def test_start_drag(drag_adapter):
@@ -61,9 +60,9 @@ def test_stop_drag_without_drag_does_nothing(drag_adapter):
     user32.SendInput.assert_not_called()
 
 
-@pytest.mark.parametrize("action,expected", [("left_click", "click"), ("double_click", "double")])
+@pytest.mark.parametrize("action,expected", [("left_click", [2, 4]), ("double_click", [2, 4, 2, 4])])
 def test_click_releases_active_drag_first(drag_adapter, action, expected):
-    mouse, user32, click, double_click = drag_adapter
+    mouse, user32, _ = drag_adapter
     events = []
 
     def send(_, pointer, size):
@@ -72,12 +71,10 @@ def test_click_releases_active_drag_first(drag_adapter, action, expected):
         return 1
 
     user32.SendInput.side_effect = send
-    click.side_effect = lambda **_: events.append("click")
-    double_click.side_effect = lambda **_: events.append("double")
     mouse.start_drag()
     getattr(mouse, action)()
     assert not mouse.is_dragging()
-    assert events == [mouse.LEFT_DOWN, mouse.LEFT_UP, expected]
+    assert events == [mouse.LEFT_DOWN, mouse.LEFT_UP, *expected]
 
 
 def test_drag_can_start_again_after_click(drag_adapter):
@@ -85,7 +82,7 @@ def test_drag_can_start_again_after_click(drag_adapter):
     assert mouse.start_drag()
     mouse.left_click()
     assert mouse.start_drag()
-    assert sent_flags(user32) == [mouse.LEFT_DOWN, mouse.LEFT_UP, mouse.LEFT_DOWN]
+    assert sent_flags(user32) == [mouse.LEFT_DOWN, mouse.LEFT_UP, 2, 4, mouse.LEFT_DOWN]
 
 
 def test_physical_button_already_held_is_not_claimed_or_released(drag_adapter):

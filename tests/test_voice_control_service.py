@@ -373,7 +373,7 @@ def test_enter_voice_to_keyboard_records_success_and_failure():
         recognizer = MagicMock()
         recognizer.process_audio.return_value = "enter"
         with patch("application.interaction.multimodal_coordinator.threading.Timer"), \
-             patch("infrastructure.windows.keyboard_controller.pyautogui.press", side_effect=failure) as press:
+             patch("infrastructure.windows.keyboard_controller.KeyboardController.press", side_effect=failure) as press:
             try:
                 assert service.process_audio(b"audio", recognizer) == "enter"
                 coordinator._flush()

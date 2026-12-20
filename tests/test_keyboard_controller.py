@@ -12,7 +12,7 @@ def test_copy():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.hotkey"
+        "KeyboardController.hotkey"
     ) as mock_hotkey:
 
         keyboard.copy()
@@ -30,7 +30,7 @@ def test_paste():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.hotkey"
+        "KeyboardController.hotkey"
     ) as mock_hotkey:
 
         keyboard.paste()
@@ -48,7 +48,7 @@ def test_switch_app():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.hotkey"
+        "KeyboardController.hotkey"
     ) as mock_hotkey:
 
         keyboard.switch_app()
@@ -66,7 +66,7 @@ def test_navigation_up():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.press"
+        "KeyboardController.press"
     ) as mock_press:
 
         keyboard.navigate_up()
@@ -83,7 +83,7 @@ def test_navigation_down():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.press"
+        "KeyboardController.press"
     ) as mock_press:
 
         keyboard.navigate_down()
@@ -100,7 +100,7 @@ def test_navigation_left():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.press"
+        "KeyboardController.press"
     ) as mock_press:
 
         keyboard.navigate_left()
@@ -117,7 +117,7 @@ def test_navigation_right():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.press"
+        "KeyboardController.press"
     ) as mock_press:
 
         keyboard.navigate_right()
@@ -135,7 +135,7 @@ def test_delete_selected():
     with patch(
         "infrastructure.windows."
         "keyboard_controller."
-        "pyautogui.press"
+        "KeyboardController.press"
     ) as mock_press:
 
         controller.delete_selected()
@@ -147,8 +147,8 @@ def test_delete_selected():
 
 def test_enter_presses_exactly_once_without_hotkey():
     keyboard = KeyboardController()
-    with patch("infrastructure.windows.keyboard_controller.pyautogui.press") as press, \
-         patch("infrastructure.windows.keyboard_controller.pyautogui.hotkey") as hotkey:
+    with patch("infrastructure.windows.keyboard_controller.KeyboardController.press") as press, \
+         patch("infrastructure.windows.keyboard_controller.KeyboardController.hotkey") as hotkey:
         keyboard.enter()
         press.assert_called_once_with("enter")
         hotkey.assert_not_called()
@@ -159,7 +159,7 @@ def test_enter_press_exception_propagates():
 
     keyboard = KeyboardController()
     with patch(
-        "infrastructure.windows.keyboard_controller.pyautogui.press",
+        "infrastructure.windows.keyboard_controller.KeyboardController.press",
         side_effect=RuntimeError("Press failed"),
     ) as press:
         with pytest.raises(RuntimeError, match="Press failed"):

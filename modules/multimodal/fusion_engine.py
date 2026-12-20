@@ -1,3 +1,5 @@
+from domain.commands.system_actions import SystemAction
+from domain.events.event_types import EventType
 from modules.multimodal.priority_resolver import (
     PriorityResolver
 )
@@ -46,7 +48,7 @@ class FusionEngine:
             or ChannelManager()
         )
 
-    def process_events(self, events):
+    def process_events(self, events, *, drag_active=False):
         """
         Procesa uno o varios eventos
         detectados dentro de una misma
@@ -69,6 +71,16 @@ class FusionEngine:
 
         if not enabled_events:
             return []
+
+        if drag_active:
+            release = next((event for event in enabled_events
+                            if event.event_type == EventType.ACTION
+                            and event.action == SystemAction.STOP_DRAG), None)
+            if release is not None:
+                # One release, no competing or restarting action in this batch.
+                # Retain the original event for scoring and admission checks.
+                enabled_events = [release] + [event for event in enabled_events
+                                              if event.event_type != EventType.ACTION]
 
         return (
             self.priority_resolver

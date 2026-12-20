@@ -29,7 +29,7 @@ def clipboard(monkeypatch):
 
     monkeypatch.setattr(text_input.pyperclip, "paste", lambda: state["text"])
     monkeypatch.setattr(text_input.pyperclip, "copy", Mock(side_effect=copy))
-    monkeypatch.setattr(text_input.pyautogui, "hotkey", Mock(side_effect=hotkey))
+    monkeypatch.setattr(text_input.KeyboardController, "hotkey", Mock(side_effect=hotkey))
     monkeypatch.setattr(text_input.time, "sleep", Mock(side_effect=sleep))
     return state
 
@@ -75,13 +75,13 @@ def test_unicode_text(clipboard):
 
 
 def test_paste_failure_returns_false_and_waits_before_restoring(clipboard):
-    original_hotkey = text_input.pyautogui.hotkey.side_effect
+    original_hotkey = text_input.KeyboardController.hotkey.side_effect
 
     def partial_hotkey(*keys):
         original_hotkey(*keys)
         raise RuntimeError("Hotkey failed after dispatch")
 
-    text_input.pyautogui.hotkey.side_effect = partial_hotkey
+    text_input.KeyboardController.hotkey.side_effect = partial_hotkey
     assert TextInputController().write_text("hola") is False
     assert clipboard["order"] == [
         ("copy", "hola "), ("paste", ("ctrl", "v")),
@@ -94,7 +94,7 @@ def test_backup_failure_does_not_change_clipboard(clipboard, monkeypatch):
     monkeypatch.setattr(text_input.pyperclip, "paste", Mock(side_effect=RuntimeError))
     assert TextInputController().write_text("hola") is False
     text_input.pyperclip.copy.assert_not_called()
-    text_input.pyautogui.hotkey.assert_not_called()
+    text_input.KeyboardController.hotkey.assert_not_called()
 
 
 def test_copy_failure_restores_if_text_was_already_written(clipboard):
@@ -108,14 +108,14 @@ def test_copy_failure_restores_if_text_was_already_written(clipboard):
     text_input.pyperclip.copy.side_effect = partial_copy
     assert TextInputController().write_text("hola") is False
     assert clipboard["text"] == "previous code"
-    text_input.pyautogui.hotkey.assert_not_called()
+    text_input.KeyboardController.hotkey.assert_not_called()
 
 
 def test_unverified_copy_is_not_pasted(clipboard):
     text_input.pyperclip.copy.side_effect = None
     assert TextInputController().write_text("hola") is False
     assert clipboard["text"] == "previous code"
-    text_input.pyautogui.hotkey.assert_not_called()
+    text_input.KeyboardController.hotkey.assert_not_called()
 
 
 def test_restore_failure_returns_false(clipboard):

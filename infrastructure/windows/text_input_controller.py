@@ -23,7 +23,7 @@ def sequence():
 import threading
 import time
 
-import pyautogui
+from infrastructure.windows.keyboard_controller import KeyboardController
 import pyperclip
 
 
@@ -45,10 +45,10 @@ class TextInputController:
 
     def __init__(
         self,
-        paste_delay=0.30
+        paste_delay=0.30, *, keyboard=None
     ):
 
-        pyautogui.PAUSE = 0
+        self.keyboard = keyboard if keyboard is not None else KeyboardController()
 
         delay = float(paste_delay)
         if not math.isfinite(delay) or delay < 0:
@@ -113,7 +113,7 @@ class TextInputController:
                         and foreground() == target and self.permitted()):
                     # A failed hotkey may already have sent some keys.
                     paste_attempted = True
-                    pyautogui.hotkey("ctrl", "v")
+                    self.keyboard.paste()
                     success = True
             except Exception:
                 success = False

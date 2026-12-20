@@ -1,30 +1,21 @@
 import ctypes
-from ctypes import wintypes
+import time
 
 import pyautogui
 
-
-class _MouseInput(ctypes.Structure):
-    _fields_ = [
-        ("dx", wintypes.LONG),
-        ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_size_t),
-    ]
-
-
-class _Input(ctypes.Structure):
-    # MOUSEINPUT is the largest member of the Windows INPUT union.
-    _fields_ = [("type", wintypes.DWORD), ("mouse", _MouseInput)]
+from infrastructure.windows.input_events import InputRejected, _Input, _MouseInput, held, send
 
 
 class MouseController:
+    """Ordinary PyAutoGUI motion and checked Win32 button and drag events."""
 
     SAFE_MARGIN = 8
     LEFT_DOWN = 0x0002
     LEFT_UP = 0x0004
+    RIGHT_DOWN = 0x0008
+    RIGHT_UP = 0x0010
+    # MOVE | MOVE_NOCOALESCE | VIRTUALDESK | ABSOLUTE
+    DRAG_MOVE = 0x0001 | 0x2000 | 0x4000 | 0x8000
 
     SM_XVIRTUALSCREEN = 76
     SM_YVIRTUALSCREEN = 77
@@ -181,203 +172,119 @@ class MouseController:
         except Exception:
             pass
 
-    """
-    Controla las acciones del mouse de Windows
-    mediante PyAutoGUI.
-    """
-
     def __init__(self):
         pyautogui.PAUSE = 0
         pyautogui.FAILSAFE = True
 
         self.dragging = False
+        self._pending_up = None
+        self.release_pending = False
+        self.permitted = lambda: True
 
-    def move_relative(
-        self,
-        dx,
-        dy
-    ):
-        """
-        Movimiento relativo protegido
-        contra las esquinas de pantalla.
-        """
+    def move_relative(self, dx, dy):
+        return self._move(dx, dy, relative=True)
 
-        current_x, current_y = (
-            pyautogui.position()
-        )
+    def move_to(self, x, y):
+        return self._move(x, y, relative=False)
 
-        target_x = (
-            current_x + dx
-        )
-
-        target_y = (
-            current_y + dy
-        )
-
-        target_x, target_y = (
-            self._clamp_point(
-                target_x,
-                target_y
-            )
-        )
-
+    def _move(self, x, y, *, relative):
         try:
-
-            pyautogui.moveTo(
-                target_x,
-                target_y,
-                duration=0
-            )
-
+            if self.release_pending:
+                raise RuntimeError("Pending button release.")
+            if relative:
+                current_x, current_y = pyautogui.position()
+                x += current_x
+                y += current_y
+            x, y = self._clamp_point(x, y)
+            if not self.dragging:
+                pyautogui.moveTo(x, y, duration=0)
+            else:
+                pyautogui.failSafeCheck()
+                if not self.permitted():
+                    raise RuntimeError("Motion no longer admitted.")
+                if not held(1):
+                    # A missing state can also mean an inaccessible desktop.
+                    # Only a checked UP can retire our previous DOWN.
+                    self.stop_drag()
+                    return False
+                left, top, width, height = self.get_virtual_screen_bounds()
+                if width <= 0 or height <= 0:
+                    raise OSError("Invalid desktop geometry.")
+                # Aim at the centre of the pixel in virtual desktop coordinates.
+                dx = ((x - left) * 65536 + 32768) // width
+                dy = ((y - top) * 65536 + 32768) // height
+                if not (0 <= dx <= 65535 and 0 <= dy <= 65535):
+                    raise OSError("Desktop geometry changed.")
+                send(_Input(mouse=_MouseInput(dx=dx, dy=dy, dwFlags=self.DRAG_MOVE)))
             return True
-
         except pyautogui.FailSafeException:
-
+            self.stop_drag()
             self._recover_cursor_from_corner()
-
             return False
+        except BaseException:
+            if not self.release_pending:
+                self.stop_drag()
+            raise
 
-    def move_to(
-        self,
-        x,
-        y
-    ):
-        """
-        Movimiento absoluto protegido
-        contra las esquinas de pantalla.
-        """
-
-        target_x, target_y = (
-            self._clamp_point(
-                x,
-                y
-            )
-        )
-
-        try:
-
-            pyautogui.moveTo(
-                target_x,
-                target_y,
-                duration=0
-            )
-
-            return True
-
-        except pyautogui.FailSafeException:
-
-            self._recover_cursor_from_corner()
-
-            return False
-
-    def _release_drag_if_needed(self):
-        """
-        Libera un arrastre activo antes de
-        ejecutar otra acción de botón.
-    
-        Evita que el estado interno quede
-        diferente al estado físico de Windows.
-        """
-    
-        return self.stop_drag()
-    
-    
-    def left_click(self):
-        """
-        Ejecuta clic izquierdo.
-    
-        Si existía un arrastre activo,
-        primero lo finaliza.
-        """
-    
-        self._release_drag_if_needed()
-    
-        pyautogui.click(
-            button="left"
-        )
-    
-        return True
-    
-    
-    def right_click(self):
-        """
-        Ejecuta clic derecho.
-    
-        Si existía un arrastre activo,
-        primero lo finaliza.
-        """
-    
-        self._release_drag_if_needed()
-    
-        pyautogui.click(
-            button="right"
-        )
-    
-        return True
-    
-    
-    def double_click(self):
-        """
-        Ejecuta doble clic izquierdo.
-    
-        Si existía un arrastre activo,
-        primero lo finaliza.
-        """
-    
-        self._release_drag_if_needed()
-    
-        pyautogui.doubleClick(
-            button="left",
-            interval=0.15
-        )
-    
-        return True
-    
-    
-    def start_drag(self):
-        """
-        Mantiene presionado el botón izquierdo
-        para comenzar una operación de arrastre.
-        """
-    
-        if self.dragging:
-            return False
-    
+    def _down(self, vk, down, up):
         pyautogui.failSafeCheck()
-        if ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000:
+        if not self.permitted():
+            raise RuntimeError("Button input no longer admitted.")
+        if held(vk):
             return False
-        self._send_drag_input(self.LEFT_DOWN)
-    
-        self.dragging = True
-    
+        # Register before dispatch so interruption cannot orphan a button.
+        self._pending_up = up
+        self.release_pending = True
+        try:
+            send(_Input(mouse=_MouseInput(dwFlags=down)))
+        except InputRejected:
+            self._pending_up = None
+            self.release_pending = False
+            raise
         return True
-    
-    
-    def stop_drag(self):
-        """
-        Libera el botón izquierdo y finaliza
-        la operación de arrastre.
-        """
-    
-        if not self.dragging:
-            return False
-    
-        self._send_drag_input(self.LEFT_UP)
-    
-        self.dragging = False
-    
-        return True 
 
-    @staticmethod
-    def _send_drag_input(flags):
-        # PyAutoGUI's Windows mouseUp can swallow OS errors. SendInput tells
-        # us whether Windows accepted the event, without moving the cursor.
-        event = _Input(mouse=_MouseInput(dwFlags=flags))
-        sent = ctypes.windll.user32.SendInput(
-            1, ctypes.byref(event), ctypes.sizeof(event)
-        )
-        if sent != 1:
-            raise OSError("Windows did not accept the drag input event.")
+    def _click(self, vk, down, up):
+        self.stop_drag()
+        try:
+            if not self._down(vk, down, up):
+                raise RuntimeError("Button already held.")
+        finally:
+            self.stop_drag()
+        return True
+
+    def left_click(self):
+        return self._click(1, self.LEFT_DOWN, self.LEFT_UP)
+
+    def right_click(self):
+        return self._click(2, self.RIGHT_DOWN, self.RIGHT_UP)
+
+    def double_click(self):
+        self.left_click()
+        time.sleep(0.15)
+        return self.left_click()
+
+    def start_drag(self):
+        if self.dragging or self._pending_up is not None:
+            return False
+        try:
+            if not self._down(1, self.LEFT_DOWN, self.LEFT_UP):
+                return False
+            self.dragging = True
+            self.release_pending = False
+            return True
+        except BaseException:
+            self.stop_drag()
+            raise
+
+    def stop_drag(self):
+        if self._pending_up is None:
+            return False
+        self.release_pending = True
+        send(_Input(mouse=_MouseInput(dwFlags=self._pending_up)))
+        self._pending_up = None
+        self.dragging = False
+        self.release_pending = False
+        return True
 
     def is_dragging(self):
         """

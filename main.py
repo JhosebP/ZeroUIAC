@@ -748,10 +748,22 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
         resources.consent.suspended = paused
         session_manager.observe_mode(paused)
 
+    def release_inputs():
+        try:
+            mouse_controller.stop_drag()
+        finally:
+            keyboard_controller.release_owned()
+
+    def inputs_pending():
+        return (getattr(mouse_controller, "release_pending", False) is True
+                or keyboard_controller.release_pending is True)
+
+    mouse_controller.permitted = keyboard_controller.permitted = resources.consent.boundary.permits
     system_mode_manager = resources.mode = SystemModeManager(
         boundary=resources.consent.boundary,
         on_transition=mode_changed,
-        release_held_actions=mouse_controller.stop_drag,
+        release_held_actions=release_inputs,
+        inputs_pending=inputs_pending,
     )
 
     overlay_service = resources.overlay = (
@@ -853,7 +865,7 @@ def _interact(resources, context, interaction_outcome_tracker, profile, calibrat
     dictation_recognizer = DictationRecognizer(sample_rate=profile.microphone_sample_rate)
 
     text_input_controller = (
-        TextInputController()
+        TextInputController(keyboard=keyboard_controller)
     )
 
     text_input_controller.permitted = lambda: (

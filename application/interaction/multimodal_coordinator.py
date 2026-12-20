@@ -11,6 +11,7 @@ from domain.events.event_types import (
     EventSource,
 )
 from application.interaction.system_mode_manager import SystemModeManager
+from infrastructure.windows.input_events import InputUnconfirmed
 from modules.voice.voice_commands import SYSTEM_CONTROL_COMMANDS
 
 #3ra capa de abstracción para los eventos de interacción del usuario.
@@ -169,6 +170,12 @@ class MultimodalCoordinator:
         )
 
     def _enabled(self, event):
+        # Only the voice command mapper emits STOP_DRAG, with confidence 1
+        # after recognition. Do not promote an unverified raw candidate.
+        if event.action == SystemAction.STOP_DRAG and (
+                event.source != EventSource.VOICE or event.event_type != EventType.ACTION
+                or event.confidence != 1.0):
+            return False
         if self.channels is None or event.source == EventSource.SYSTEM:
             return True
         key = "limb" if event.source == EventSource.GESTURE else event.source.value
@@ -424,7 +431,11 @@ class MultimodalCoordinator:
                     candidates[id(candidate)] = (candidate, value)
 
             with observe_weights(scored):
-                resolved_events = self.fusion_engine.process_events(admitted) if admitted else []
+                if any(e.action == SystemAction.STOP_DRAG for e in admitted):
+                    resolved_events = self.fusion_engine.process_events(
+                        admitted, drag_active=self.mouse.is_dragging() is True)
+                else:
+                    resolved_events = self.fusion_engine.process_events(admitted) if admitted else []
             phase = "partial_batch"
 
             selected_ids = {id(event) for event in resolved_events}
@@ -687,7 +698,9 @@ class MultimodalCoordinator:
                     )
                 )
 
-            except Exception:
+            except Exception as error:
+                if isinstance(error, InputUnconfirmed):
+                    self._observe("result_unconfirmed", event)
                 self._result(event, False)
                 raise
 
@@ -801,9 +814,13 @@ class MultimodalCoordinator:
                     return
             except Exception:
                 self._observe("cursor_failed", event)
+                if self.interaction_outcome_tracker is not None:
+                    self.interaction_outcome_tracker.finalize_pending_drag()
                 raise
             if result is not True:
                 self._observe("cursor_failed" if result is False else "cursor_unconfirmed", event)
+                if self.interaction_outcome_tracker is not None:
+                    self.interaction_outcome_tracker.finalize_pending_drag()
                 return
             self._observe("cursor_accepted", event)
             self._record_cursor_outcome(event)
