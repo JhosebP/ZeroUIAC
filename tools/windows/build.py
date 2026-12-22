@@ -100,6 +100,7 @@ def build(names, out):
             "--collect-data", "mediapipe", "--collect-binaries", "mediapipe",
             "--collect-binaries", "vosk", "--collect-binaries", "_sounddevice_data",
             "--collect-submodules", "uvicorn", "--exclude-module", "pytest",
+            "--exclude-module", "inspect_recovery", "--exclude-module", "prepare_incident",
             "--hidden-import", "_cffi_backend", "--noupx"]
     for name in names:
         args.extend(["--add-data", f"{ROOT / name}:{name.parent}"])
@@ -135,8 +136,9 @@ def build(names, out):
     print("EXE --check 0", round(time.monotonic() - started, 3), "s")
     require(before == inventory(folder), "Cambios durante comprobación")
     (out / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n, (_, h) in before.items()), "utf8")
-    archive = Path(shutil.make_archive(str(out / "ZeroUIAC-RC-001"), "zip", folder.parent, folder.name))
+    archive = Path(shutil.make_archive(str(out / "ZeroUIAC-RC-002"), "zip", folder.parent, folder.name))
     with zipfile.ZipFile(archive) as z:
+        require(z.testzip() is None, "CRC ZIP incorrecto")
         expected = {"ZeroUIAC/" + name: pair for name, pair in before.items()}
         members = [m for m in z.infolist() if not m.is_dir()]
         require(len(members) == len(expected), "Cantidad ZIP")
@@ -154,6 +156,8 @@ if __name__ == "__main__":
         inputs()
         print("PyInstaller disponible:", bool(util.find_spec("PyInstaller")))
     elif len(sys.argv) == 3 and sys.argv[1] == "--build":
-        build(inputs(), Path(sys.argv[2]).resolve())
+        destination = Path(sys.argv[2]).resolve()
+        require(not destination.exists(), "Destino existente. No se sobrescribe.")
+        build(inputs(), destination)
     else:
         raise SystemExit("--check | --build DIRECTORIO_NUEVO")

@@ -306,6 +306,7 @@ class MultimodalVisionService:
         )
 
         if landmarks is None:
+            self.pose_history.clear()
 
             self.head_mapper.reset()
 
@@ -328,6 +329,7 @@ class MultimodalVisionService:
         )
 
         if pose is None:
+            self.pose_history.clear()
 
             self.head_mapper.reset()
 

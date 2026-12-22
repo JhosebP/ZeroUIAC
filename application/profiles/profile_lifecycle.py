@@ -1,7 +1,8 @@
 from contextlib import contextmanager
+from threading import get_ident
 
-from infrastructure.persistence.json_repository import InvalidDocument, JsonRepository, StorageConflict
-from infrastructure.persistence.schema import version
+from application.profiles.runtime_marker import RuntimeMarker, armed_marker, validate_marker
+from infrastructure.persistence.json_repository import JsonRepository, StorageConflict
 from infrastructure.persistence.storage_paths import StoragePaths
 
 
@@ -9,21 +10,14 @@ class ProfileRuntimeBlocked(StorageConflict):
     pass
 
 
-def _validate_runtime_state(data):
-    version(data, 1)
-    if data.keys() != {"schema_version", "release_pending"} or type(data["release_pending"]) is not bool:
-        raise InvalidDocument("Invalid engine safety marker.")
-    return data
-
-
 class ProfileLifecycle:
     """Serialize profile changes with a running motor, including across processes."""
 
     def __init__(self, storage_root=None):
         root = StoragePaths(storage_root).root
-        self._context_lease = JsonRepository(root / "profiles" / "execution-context-lease", root, _validate_runtime_state)
-        self._lease = JsonRepository(root / "profiles" / "motor-lease", root, _validate_runtime_state)
-        self._marker = JsonRepository(root / "profiles" / "motor-state.json", root, _validate_runtime_state)
+        self._context_lease = JsonRepository(root / "profiles" / "execution-context-lease", root, validate_marker)
+        self._lease = JsonRepository(root / "profiles" / "motor-lease", root, validate_marker)
+        self._marker = RuntimeMarker(root / "profiles" / "motor-state.json", root, validate_marker)
 
     @contextmanager
     def exclusive_context(self):
@@ -42,24 +36,38 @@ class ProfileLifecycle:
         with self._lease.exclusive(wait=False):
             revision = self._ensure_safe()
 
+            owner = get_ident()
+            active = True
+
             def mark(*, release_pending):
                 nonlocal revision
-                revision = self._marker.save(
-                    {"schema_version": 1, "release_pending": release_pending}, expected=revision,
-                )
+                if not active or get_ident() != owner or type(release_pending) is not bool:
+                    raise ProfileRuntimeBlocked("Invalid or expired marker writer.")
+                state = (armed_marker(self._marker.root) if release_pending else
+                         {"schema_version": 1, "release_pending": False})
+                revision = self._marker.save(state, expected=revision)
 
-            yield mark
+            try:
+                yield mark
+            finally:
+                active = False
+
+    def prepare_incident(self, revision):
+        """Record a request only. Both pre- and post-states are blocked."""
+        with self._context_lease.exclusive(wait=False, existing_only=True), \
+                self._lease.exclusive(wait=False, existing_only=True):
+            self._marker._prepare_blocked(revision)
 
     def _ensure_safe(self):
-        # Reading a backup could hide a crash marker behind a previous clean exit.
-        # Only an intact primary can authorize a transition.
-        state = self._marker.read_source()
-        if state is None and self._marker.backup.exists():
+        # Reject a pending primary before even opening a marker lock.
+        observed = self._marker.read_source()
+        if observed is None and self._marker.backup.exists():
             raise ProfileRuntimeBlocked("The motor safety marker is missing.")
-        if state is not None and state["release_pending"]:
+        if observed is not None and observed["release_pending"]:
             raise ProfileRuntimeBlocked("Physical release from the previous run is unconfirmed.")
-        # The primary was checked under the shared lease; acquire its save revision.
-        _, revision = self._marker.load()
+        state, revision = self._marker.load()
+        if state != observed or (state is not None and state["release_pending"]):
+            raise ProfileRuntimeBlocked("Physical release from the previous run is unconfirmed.")
         return revision
 
     @staticmethod

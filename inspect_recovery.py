@@ -1,9 +1,11 @@
 ﻿"""Local inspection only. Never start services or publish a recovery decision."""
 import argparse
+import hashlib
 from contextlib import ExitStack
 from pathlib import Path
 
 from application.profiles.profile_lifecycle import ProfileLifecycle
+from application.profiles.runtime_marker import clock_observation
 from infrastructure.persistence.json_repository import StorageBusy, StorageError, decode
 
 
@@ -37,6 +39,11 @@ def inspect(root):
         if marker._read(marker.path) != raw:
             print("Cambió la revisión durante la lectura.")
             return 2
+        if locked and state["schema_version"] == 2:
+            print(clock_observation(state))
+            print("Revisión prospectiva:", hashlib.sha256(raw).hexdigest())
+            if state["audit"] is not None:
+                print("Preparación registrada. Bloqueo conservado.")
         if state["release_pending"]:
             print("Marcador activo. Reinicio posterior al incidente sin acreditar.")
             return 2
